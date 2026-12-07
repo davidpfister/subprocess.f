@@ -599,6 +599,44 @@ TESTPROGRAM(main)
         EXPECT_EQ(no_err, 0)
     END_TEST
 
+    TEST('process_async_read_no_loss')
+        use subprocess
+        use test_subs
+
+        character(*), parameter :: commandline = 'process_stdout_chunks'
+        type(process) :: p
+        character(:), allocatable :: chunk
+        integer :: i, nx, polls
+
+        !poll the output of a child writing many small chunks: no byte may be lost
+        p = process(dirpath//commandline)
+        call runasync(p)
+        nx = 0
+        polls = 0
+        do
+            call read_stdout(p, chunk)
+            polls = polls + 1
+            do i = 1, len(chunk)
+                if (chunk(i:i) == 'x') nx = nx + 1
+            end do
+            if (len(chunk) == 0) then
+                if (p%has_exited()) exit
+            end if
+        end do
+        !collect what is left after the exit
+        do
+            call read_stdout(p, chunk)
+            if (len(chunk) == 0) exit
+            do i = 1, len(chunk)
+                if (chunk(i:i) == 'x') nx = nx + 1
+            end do
+        end do
+
+        EXPECT_EQ(p%exit_code(), 0)
+        EXPECT_EQ(nx, 150000)
+        EXPECT_TRUE(polls > 1)
+    END_TEST
+
 #ifdef _WIN32
     TEST('process_no_handle_leak')
         use subprocess

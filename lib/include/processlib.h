@@ -1165,18 +1165,18 @@ extern "C" {
 
 			// Means we've got an async read!
 			if (error == errorIoPending) {
-				const uintptr_t statusPending = 0x00000103;
-				const int wait = statusPending == overlapped.Internal;
-
 				if (!GetOverlappedResult(handle,
 					SUBPROCESS_PTR_CAST(LPOVERLAPPED, &overlapped),
 					&bytes_read, 0)) {
-					// const unsigned long errorIoIncomplete = 996;
-					const unsigned long errorHandleEOF = 38;
-					error = GetLastError();
-
-					if ( /* (error != errorIoIncomplete) && */ (error != errorHandleEOF)) {
-						CancelIo(handle);
+					// No data yet: cancel the read. The cancellation is asynchronous
+					// and the read may still complete meanwhile, writing to buffer and
+					// overlapped, which live in the caller's frame. Wait until the
+					// request is over, and keep the bytes if it completed after all.
+					CancelIo(handle);
+					bytes_read = 0;
+					if (!GetOverlappedResult(handle,
+						SUBPROCESS_PTR_CAST(LPOVERLAPPED, &overlapped),
+						&bytes_read, 1)) {
 						return 0;
 					}
 				}
@@ -1214,17 +1214,18 @@ extern "C" {
 
 			// Means we've got an async read!
 			if (error == errorIoPending) {
-				const uintptr_t statusPending = 0x00000103;
-				const int wait = statusPending == overlapped.Internal;
 				if (!GetOverlappedResult(handle,
 					SUBPROCESS_PTR_CAST(LPOVERLAPPED, &overlapped),
-					&bytes_read, FALSE)) {
-					//const unsigned long errorIoIncomplete = 996;
-					const unsigned long errorHandleEOF = 38;
-					error = GetLastError();
-
-					if (/*(error != errorIoIncomplete) && */(error != errorHandleEOF)) {
-						CancelIo(handle);
+					&bytes_read, 0)) {
+					// No data yet: cancel the read. The cancellation is asynchronous
+					// and the read may still complete meanwhile, writing to buffer and
+					// overlapped, which live in the caller's frame. Wait until the
+					// request is over, and keep the bytes if it completed after all.
+					CancelIo(handle);
+					bytes_read = 0;
+					if (!GetOverlappedResult(handle,
+						SUBPROCESS_PTR_CAST(LPOVERLAPPED, &overlapped),
+						&bytes_read, 1)) {
 						return 0;
 					}
 				}
