@@ -90,9 +90,10 @@ TESTPROGRAM(main)
         character(:), allocatable :: files
         character(:), allocatable :: file
         character(*), parameter :: extension = '.f90'
-        integer :: idx, code, space
+        integer :: idx, code, start
         character(:), allocatable :: errmsg
         integer :: prev
+        character(*), parameter :: blanks = ' ' // achar(9) // achar(10) // achar(13)
 
 #ifdef _WIN32
         p1 = process('cmd')
@@ -106,13 +107,18 @@ TESTPROGRAM(main)
         call read_stdout(p1, files)
         EXPECT_TRUE(len_trim(files) > 0)
         
-        idx = index(files, extension)
+        !each name ends with the extension and starts after a blank (Windows: dir lines;
+        !elsewhere: names separated by spaces, the last one ending the output)
         prev = 1
         do
-            space = index(files(prev:idx-1), ' ', back=.true.) + prev
-            file = files(space:idx-1)
-            if (len_trim(file) == 0 .or. file == 'main') exit
-        
+            idx = index(files(prev:), extension)
+            if (idx == 0) exit
+            idx = idx + prev - 1
+            start = scan(files(prev:idx-1), blanks, back=.true.) + prev
+            file = files(start:idx-1)
+            prev = idx + len(extension)
+            if (len_trim(file) == 0 .or. file == 'main') cycle
+
             block
                 type(process) :: pg
                 logical :: exists
@@ -142,10 +148,6 @@ TESTPROGRAM(main)
                     EXPECT_TRUE(exists)
                 end if
             end block
-            
-            prev = idx + len(extension)
-            idx = index(files(prev:), extension) + prev - 1
-            if (idx >= len(files) - len(extension)) exit
         end do
     END_TEST
 
