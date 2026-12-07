@@ -402,5 +402,9 @@ tests/info.sys
 sys.info
 *.fdz
 *.u2d
-tests/TestData/*.exe
+# Test helpers compiled by the tests: executables (with or without .exe) and
+# the module of app.inc (gfortran -J). Only the sources are tracked.
+tests/TestData/*
+!tests/TestData/*.f90
+# Module left by test runs before the helpers were compiled with -J
 tests/applibrary.mod

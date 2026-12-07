@@ -125,11 +125,12 @@ TESTPROGRAM(main)
                     pg = process('gfortran')
                     !the static options are necessary to test the program without passing the 
                     !parent environmental variables (especially the PATH variable)
+                    !-J: the module of app.inc goes next to the helpers, not to the working directory
 #ifdef _WIN32
-                    call run(pg, dirpath//file//extension, '-o '//dirpath//file, '-cpp -D_WIN32 -I'//incpath, & 
+                    call run(pg, dirpath//file//extension, '-o '//dirpath//file, '-cpp -D_WIN32 -I'//incpath//' -J'//dirpath, & 
                              '-static-libgcc -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive')
 #else
-                    call run(pg, dirpath//file//extension, '-o '//dirpath//file, '-cpp -I'//incpath)
+                    call run(pg, dirpath//file//extension, '-o '//dirpath//file, '-cpp -I'//incpath//' -J'//dirpath)
 #endif
                     code = pg%exit_code()
                     EXPECT_TRUE(code == 0)
