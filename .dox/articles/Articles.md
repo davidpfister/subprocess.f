@@ -1,4 +1,4 @@
-# Documentation
+# Documentation {#articles}
 
 Hey, glad you stumbled across `subprocess.f`! This little Fortran repo is all about making your life easier when you want to kick off external programs or commands from inside your Fortran code. It is designed to let you run a shell command, fire up a script, or juggle a bunch of processes without breaking a sweat. You can find the whole thing over at [https://github.com/davidpfister/subprocess.f](https://github.com/davidpfister/subprocess.f).
 

@@ -6,7 +6,8 @@ module test_subs
     public :: write_stdout,     &
               output, stdin,    &
               dirpath, incpath, &
-              setvar, chomp
+              setvar, chomp,    &
+              fortran_compiler
 
 #ifndef _FPM
     character(*), parameter :: dirpath = 'TestData/'
@@ -27,6 +28,24 @@ module test_subs
     
         output = trim(msg)
     end subroutine
+
+    !> The Fortran compiler that builds the test helpers: the one chosen for fpm
+    !! (FPM_FC), else FC, else gfortran. It must accept gfortran options.
+    function fortran_compiler() result(fc)
+        character(:), allocatable :: fc
+        character(*), parameter :: names(2) = [character(6) :: 'FPM_FC', 'FC']
+        integer :: i, n
+
+        do i = 1, size(names)
+            call get_environment_variable(trim(names(i)), length=n)
+            if (n > 0) then
+                allocate(character(n) :: fc)
+                call get_environment_variable(trim(names(i)), fc)
+                return
+            end if
+        end do
+        fc = 'gfortran'
+    end function
 
     !> Removes the line endings and the blanks around a raw output.
     function chomp(str) result(res)
@@ -151,7 +170,7 @@ TESTPROGRAM(main)
                 inquire(file=dirpath//file//'.exe', exist=exists)
 #endif
                 if (.not. exists) then
-                    pg = process('gfortran')
+                    pg = process(fortran_compiler())
                     !the static options are necessary to test the program without passing the 
                     !parent environmental variables (especially the PATH variable)
                     !-J: the module of app.inc goes next to the helpers, not to the working directory
@@ -291,39 +310,30 @@ TESTPROGRAM(main)
         EXPECT_EQ(chomp(res), '40')
     END_TEST
     
-    TEST('subprocess_ping')
+    TEST('subprocess_long_running')
         use subprocess
         use test_subs
 
         type(process) :: p
         character(:), allocatable :: res
-        character(*), parameter :: commandline = 'ping'
-        integer :: i, ci_len
+        integer :: i, nticks
 
-        !hosted CI runners block ICMP: the test is skipped there
-        call get_environment_variable('CI', length=ci_len)
-        if (ci_len == 0) then
-            p = process(commandline)
-#ifdef _WIN32
-            call runasync(p, '-t', 'www.bbc.co.uk')
-#else
-            call runasync(p, '-c', '1000', 'www.bbc.co.uk')
-#endif
+        !a child that keeps writing: its output is read while it runs, then it is killed
+        p = process(dirpath//'process_ticker')
+        call runasync(p)
 
-            res = 'a'
-            i = 0
-            do while (.not. p%has_exited())
-                i = i + 1
-                call read_stdout(p, res)
-                if (i > 10) exit
-                if (len(res) == 0) call sleep(100)
-            end do
-            call kill(p)
-            EXPECT_EQ(i, 11)
-        else
-            !assertion.inc requires at least one check per test
-            EXPECT_TRUE(ci_len > 0)
-        end if
+        nticks = 0
+        do i = 1, 100
+            call read_stdout(p, res, timeout=1000)
+            if (index(res, 'tick') > 0) nticks = nticks + 1
+            if (nticks >= 5) exit
+        end do
+        EXPECT_TRUE(nticks >= 5)
+        EXPECT_FALSE(p%has_exited())
+
+        call kill(p)
+        call wait(p)
+        EXPECT_TRUE(p%has_exited())
     END_TEST
     
     TEST('subprocess_stdout_argc')

@@ -62,6 +62,8 @@ The following compilers are tested on the default branch of _subprocess.f_:
 - a preprocessor. The units tests of _subprocess.f_ use quite some preprocessor macros. It is known to work both with intel `fpp` and `cpp`.  
 Unit test rely on the the files [`assertion.inc`](https://github.com/davidpfister/fortiche/tree/master/src/assertion) and [`app.inc`](https://github.com/davidpfister/fortiche/tree/master/src/app). 
 
+The unit tests need no network access. They build small helper programs from `tests/TestData` with the Fortran compiler named by `FPM_FC`, else `FC`, else `gfortran`. That compiler must accept gfortran options and be on `PATH`.
+
 
 #### Get the code
 ```bash
@@ -84,6 +86,12 @@ Alternatively, the compiler can be set using fpm environment variables.
 ```cmd
 set FPM_FC=ifort
 ```
+
+On Windows with MSYS2's gfortran, build from PowerShell, `cmd` or an MSYS2 MINGW64 shell. Git Bash puts Git's own `ucrt64\bin` first on `PATH`; it holds DLLs with the same names as MSYS2's (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `zlib1.dll`, ...), built for another C runtime. The compiler then loads them and crashes with an *internal compiler error*. In Git Bash, put MSYS2 first:
+```bash
+export PATH="/c/msys64/mingw64/bin:$PATH"
+```
+Do not also prepend `C:\msys64\usr\bin`: its shell tools break fpm.
 
 Besides the build command, several commands are also available:
 ```bash
