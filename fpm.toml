@@ -14,7 +14,15 @@ processlib = { path = "./lib" }
 
 [preprocess]
 cpp.suffixes = ["F90", "f90"]
-cpp.macros = ["_WIN32", "_FPM"]
+cpp.macros = ["_FPM"]
+
+# The library sources need no platform macro. The tests call platform APIs and
+# use _WIN32, which gfortran does not predefine (requires fpm >= 0.13).
+[features]
+platform.windows.preprocess.cpp.macros = ["_WIN32"]
+
+[profiles]
+default = ["platform"]
 
 [library]
 source-dir = "src"

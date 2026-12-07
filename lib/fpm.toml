@@ -10,7 +10,3 @@ homepage = "https://github.com/davidpfister/subprocess.f"
 [library]
 source-dir = "src"
 include-dir = ["include"]
-
-[preprocess]
-cpp.suffixes = ["F90", "f90"]
-cpp.macros = ["_WIN32", "_FPM"]

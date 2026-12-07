@@ -111,15 +111,23 @@ system powershell ./tools/Fix-Doxygen.ps1 -Path "./docs"
 option run --list
 ```
 
-The toml files contains the settings to the cpp preprocessor are specified in the file. 
+The preprocessor settings are specified in the toml file.
 
 ```toml
 [preprocess]
 cpp.suffixes = ["F90", "f90"]
-cpp.macros = ["_FPM, _WIN32"]
+cpp.macros = ["_FPM"]
+
+[features]
+platform.windows.preprocess.cpp.macros = ["_WIN32"]
+
+[profiles]
+default = ["platform"]
 ```
 The `_FPM` macro is used to differentiate the build when compiling with _fpm_ or _Visual Studio_. This is mostly present to adapt the hard coded paths that differs in both cases.
-The `_WIN32` macro is used only on Windows system. It should be removed otherwise.
+
+The library itself does not need any platform macro: it builds unchanged on Windows, Linux and macOS, also as a dependency of another project.
+Only the unit tests use the `_WIN32` macro, which gfortran does not predefine. It is set on Windows by the `platform` feature, which requires _fpm_ 0.13 or later.
 
 #### Build with Visual Studio 2019
 

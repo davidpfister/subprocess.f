@@ -20,6 +20,7 @@ module subprocess_handler
             internal_read_stderr,   &
             internal_isalive,       &
             internal_terminate,     &
+            is_windows,             &
             sleep
 
     public ::   option_none,                     &
@@ -34,46 +35,16 @@ module subprocess_handler
     character(*), parameter :: LF = char(10)
     character(*), parameter :: SPACE = char(32)
 
-    !> A C-bound derived type representing the internal state of a subprocess.
-    !! This type is used to interface with C functions for managing subprocesses, holding file pointers
-    !! for I/O streams and platform-specific process handles. It is not intended for direct user manipulation.
-    !! @ingroup group_subprocess_handler
-    type, bind(c) :: subprocess_s
-        !> @brief Pointer to the subprocess's stdin file stream (FILE* in C).
-        type(c_ptr) :: stdin_file
-        !> @brief Pointer to the subprocess's stdout file stream (FILE* in C).
-        type(c_ptr) :: stdout_file
-        !> @brief Pointer to the subprocess's stderr file stream (FILE* in C).
-        type(c_ptr) :: stderr_file
-#ifdef _WIN32
-        !> @brief Windows-specific handle to the subprocess (void* in C).
-        type(c_ptr) :: hProcess
-        !> @brief Windows-specific handle to the standard input (void* in C).
-        type(c_ptr) :: hStdInput
-        !> @brief Windows-specific event handle for output (void* in C).
-        type(c_ptr) :: hEventOutput
-        !> @brief Windows-specific event handle for error (void* in C).
-        type(c_ptr) :: hEventError
-#else
-        !> @brief POSIX-specific child process ID (pid_t in C).
-        integer(c_int) :: child
-        !> @brief POSIX-specific return status of the child process.
-        integer(c_int) :: return_status
-#endif
-        !> @brief Flag indicating if the subprocess is alive (non-zero means alive).
-        integer(c_int) :: alive
-    end type
-
     integer, parameter :: BUFFER_SIZE = 4095
 
     !> A derived type wrapping a subprocess handle to manage its lifecycle.
-    !! This type encapsulates a `subprocess_s` handle, making it allocatable to avoid gfortran-specific
-    !! segmentation faults during finalization (see [Bug 82996](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=82996)).
-    !! It serves as a Fortran-friendly interface to the C-bound subprocess structure.
+    !! The handle is an opaque pointer to the C `subprocess_s` structure, which is allocated
+    !! and released by the C library. Its layout is platform dependent and is never accessed
+    !! from Fortran, so that no platform macro is needed to build the Fortran sources.
     !! @ingroup group_subprocess_handler
     type, public :: handle_pointer
         private
-        type(subprocess_s), allocatable :: handle
+        type(c_ptr) :: handle = c_null_ptr
         !> Standard output collected while a synchronous process was running.
         character(:), allocatable :: stdout_buffer
         !> Standard error collected while a synchronous process was running.
@@ -100,80 +71,75 @@ module subprocess_handler
 
     integer, parameter :: option_enum = kind(option_none)
 
+    !> Options used when none are given: inherit the environment and look the program up in PATH.
+    integer(option_enum), parameter :: DEFAULT_OPTIONS = ior(option_inherit_environment, option_search_user_path)
+
     interface
         integer(c_int) function subprocess_create_c(cmd, options, process) bind(C, name='subprocess_create')
             import
             implicit none
             character(c_char), intent(in) :: cmd(*)
             integer(c_int), intent(in), value :: options
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
         end function
 
         type(c_ptr) function subprocess_stdin_c(process) bind(C, name='subprocess_stdin')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
         end function
 
         type(c_ptr) function subprocess_stdout_c(process) bind(C, name='subprocess_stdout')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
         end function
 
         type(c_ptr) function subprocess_stderr_c(process) bind(C, name='subprocess_stderr')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
         end function
 
         integer(c_int) function subprocess_join_c(process, exit_code) bind(C, name='subprocess_join')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
             integer(c_int), intent(out) :: exit_code
         end function
 
         integer(c_int) function subprocess_destroy_c(process) bind(C, name='subprocess_destroy')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
         end function
 
         integer(c_int) function subprocess_terminate_c(process) bind(C, name='subprocess_terminate')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
         end function
 
-        integer(c_long) function subprocess_read_stdout_c(process, buffer, size) bind(C, name='subprocess_read_stdout')
+        integer(c_int) function subprocess_read_stdout_c(process, buffer, size) bind(C, name='subprocess_read_stdout')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
             character(c_char), intent(inout) :: buffer(*)
-            integer(c_long), value :: size
+            integer(c_int), value :: size
         end function
 
-        integer(c_long) function subprocess_read_stderr_c(process, buffer, size) bind(C, name='subprocess_read_stderr')
+        integer(c_int) function subprocess_read_stderr_c(process, buffer, size) bind(C, name='subprocess_read_stderr')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
             character(c_char), intent(inout) :: buffer(*)
-            integer(c_long), value :: size
+            integer(c_int), value :: size
         end function
 
         integer(c_int) function subprocess_alive_c(process) bind(C, name='subprocess_alive')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
-        end function
-
-        type(c_ptr) function fgets_c(str, numChars, stream) bind(C, name='fgets')
-            import
-            implicit none
-            character(c_char), intent(inout) :: str(*)
-            integer(c_int), intent(inout) :: numChars
-            type(c_ptr), value :: stream
+            type(c_ptr), value :: process
         end function
 
         integer(c_int) function fputs_c(buf, handle) bind(C, name='fputs')
@@ -200,8 +166,30 @@ module subprocess_handler
         integer(c_int) function subprocess_available_c(process, which) bind(C, name='subprocess_available')
             import
             implicit none
-            type(subprocess_s), intent(inout) :: process
+            type(c_ptr), value :: process
             integer(c_int), value :: which
+        end function
+
+        type(c_ptr) function subprocess_alloc_c() bind(C, name='subprocess_alloc')
+            import
+            implicit none
+        end function
+
+        subroutine subprocess_free_c(process) bind(C, name='subprocess_free')
+            import
+            implicit none
+            type(c_ptr), value :: process
+        end subroutine
+
+        subroutine subprocess_close_stdin_c(process) bind(C, name='subprocess_close_stdin')
+            import
+            implicit none
+            type(c_ptr), value :: process
+        end subroutine
+
+        integer(c_int) function subprocess_is_windows_c() bind(C, name='subprocess_is_windows')
+            import
+            implicit none
         end function
     end interface
 
@@ -245,13 +233,14 @@ contains
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
-        allocate(fp%handle)
-        pid = subprocess_create_c(cmd // c_null_char, option_inherit_environment, fp%handle)
+        fp%handle = subprocess_alloc_c()
+        pid = subprocess_create_c(cmd // c_null_char, DEFAULT_OPTIONS, fp%handle)
         if (pid < 0) then
             write(*, *) '*run* ERROR: Could not create process!'
             excode = -1
             !the handle content is undefined after a failed creation: drop it
-            deallocate(fp%handle)
+            call subprocess_free_c(fp%handle)
+            fp%handle = c_null_ptr
             return
         end if
 
@@ -276,7 +265,7 @@ contains
         integer :: ierr, i
         integer(option_enum) :: opt
 
-        opt = option_inherit_environment
+        opt = DEFAULT_OPTIONS
         select rank (o => options)
         rank(0)
             opt = merge(ior(opt, o), option_none, o /= option_none)
@@ -289,18 +278,21 @@ contains
                 opt = ior(opt, o(i))
             end do
         rank default
-            opt = option_inherit_environment
+            opt = DEFAULT_OPTIONS
         end select
+        !the program is looked up in PATH on every platform, as Windows always does
+        opt = ior(opt, option_search_user_path)
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
-        allocate(fp%handle)
+        fp%handle = subprocess_alloc_c()
         pid = subprocess_create_c(cmd // c_null_char, opt, fp%handle)
         if (pid < 0) then
             write(*, *) '*run* ERROR: Could not create process!'
             excode = -1
             !the handle content is undefined after a failed creation: drop it
-            deallocate(fp%handle)
+            call subprocess_free_c(fp%handle)
+            fp%handle = c_null_ptr
             return
         end if
 
@@ -324,14 +316,15 @@ contains
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
-        allocate(fp%handle)
+        fp%handle = subprocess_alloc_c()
 
-        pid = subprocess_create_c(cmd // c_null_char, ior(option_enable_async, option_inherit_environment), fp%handle)
+        pid = subprocess_create_c(cmd // c_null_char, ior(option_enable_async, DEFAULT_OPTIONS), fp%handle)
         if (pid < 0) then
             write(*, *) '*runasync* ERROR: Could not create process!'
             excode = -1
             !the handle content is undefined after a failed creation: drop it
-            deallocate(fp%handle)
+            call subprocess_free_c(fp%handle)
+            fp%handle = c_null_ptr
         end if
     end function
 
@@ -353,7 +346,7 @@ contains
         integer :: ierr, i
         integer(option_enum) :: opt
 
-        opt = ior(option_enable_async, option_inherit_environment)
+        opt = ior(option_enable_async, DEFAULT_OPTIONS)
         select rank (o => options)
         rank(0)
             opt = merge(ior(opt, o), option_enable_async, o /= option_none)
@@ -366,12 +359,14 @@ contains
                 opt = ior(opt, o(i))
             end do
         rank default
-            opt = ior(option_enable_async, option_inherit_environment)
+            opt = ior(option_enable_async, DEFAULT_OPTIONS)
         end select
+        !the program is looked up in PATH on every platform, as Windows always does
+        opt = ior(opt, option_search_user_path)
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
-        allocate(fp%handle)
+        fp%handle = subprocess_alloc_c()
 
         pid = subprocess_create_c(cmd // c_null_char, opt, fp%handle)
 
@@ -379,7 +374,8 @@ contains
             write(*, *) '*runasync* ERROR: Could not create process!'
             excode = -1
             !the handle content is undefined after a failed creation: drop it
-            deallocate(fp%handle)
+            call subprocess_free_c(fp%handle)
+            fp%handle = c_null_ptr
         end if
     end function
 
@@ -393,10 +389,13 @@ contains
         character(*), intent(in)         :: msg
         !private
         integer(c_int) :: ierr
-        if (allocated(fp%handle)) then
-            if (c_associated(fp%handle%stdin_file)) then
-                ierr = fputs_c(trim(msg) // c_null_char, fp%handle%stdin_file)
-                ierr = fflush_c(fp%handle%stdin_file)
+        type(c_ptr) :: stdin_file
+
+        if (c_associated(fp%handle)) then
+            stdin_file = subprocess_stdin_c(fp%handle)
+            if (c_associated(stdin_file)) then
+                ierr = fputs_c(trim(msg) // c_null_char, stdin_file)
+                ierr = fflush_c(stdin_file)
             end if
         end if
     end subroutine
@@ -413,16 +412,11 @@ contains
         logical, intent(in)                     :: isasync
         character(:), allocatable :: output
         !private
-        integer(c_long) :: l
+        integer(c_int) :: l
         character(BUFFER_SIZE) :: buf
-#ifdef _WIN32
-        character(*), parameter :: eol = CR // LF
-#else
-        character(*), parameter :: eol = LF
-#endif
         integer :: n
 
-        if (allocated(fp%handle)) then
+        if (c_associated(fp%handle)) then
             if (allocated(fp%stdout_buffer)) then
                 !output collected by a synchronous run
                 call move_alloc(fp%stdout_buffer, output)
@@ -431,16 +425,21 @@ contains
                 buf = ' '
                 allocate(character(0)::output)
                 do while (l > 0)
-                    l = subprocess_read_stdout_c(fp%handle, buf, BUFFER_SIZE)
+                    l = subprocess_read_stdout_c(fp%handle, buf, int(BUFFER_SIZE, c_int))
                     if (l > 0) then
                         output = output // trim(buf(:l))
                         if (isasync) exit
                     end if
                 end do
             end if
-            n = len(output) - len(eol)
-            if (n >= 0) then
-                if (output(n + 1:) == eol) then
+            !remove the final end of line (LF or CR LF, whatever the platform)
+            n = len(output)
+            if (n > 0) then
+                if (output(n:n) == LF) then
+                    n = n - 1
+                    if (n > 0) then
+                        if (output(n:n) == CR) n = n - 1
+                    end if
                     output = adjustl(output(:n))
                 end if
             end if
@@ -461,15 +460,10 @@ contains
         logical, intent(in)                     :: isasync
         character(:), allocatable :: output
         !private
-        integer(c_long) :: l
+        integer(c_int) :: l
         character(BUFFER_SIZE) :: buf
         integer :: n
-#ifdef _WIN32
-        character(*), parameter :: eol = CR // LF
-#else
-        character(*), parameter :: eol = LF
-#endif
-        if (allocated(fp%handle)) then
+        if (c_associated(fp%handle)) then
             if (allocated(fp%stderr_buffer)) then
                 !output collected by a synchronous run
                 call move_alloc(fp%stderr_buffer, output)
@@ -478,22 +472,34 @@ contains
                 buf = ' '
                 allocate(character(0)::output)
                 do while (l > 0)
-                    l = subprocess_read_stderr_c(fp%handle, buf, BUFFER_SIZE)
+                    l = subprocess_read_stderr_c(fp%handle, buf, int(BUFFER_SIZE, c_int))
                     if (l > 0) then
                         output = output // trim(buf(:l))
                         if (isasync) exit
                     end if
                 end do
             end if
-            n = len(output) - len(eol)
-            if (n >= 0) then
-                if (output(n + 1:) == eol) then
+            !remove the final end of line (LF or CR LF, whatever the platform)
+            n = len(output)
+            if (n > 0) then
+                if (output(n:n) == LF) then
+                    n = n - 1
+                    if (n > 0) then
+                        if (output(n:n) == CR) n = n - 1
+                    end if
                     output = adjustl(output(:n))
                 end if
             end if
         else
             output = ''
         end if
+    end function
+
+    !> Tells whether the library runs on Windows.
+    !! @return .true. on Windows, .false. otherwise.
+    !! @ingroup group_subprocess_handler
+    logical function is_windows()
+        is_windows = subprocess_is_windows_c() /= 0
     end function
 
     !> Waits for a synchronous subprocess while collecting its output.
@@ -512,10 +518,7 @@ contains
         integer :: nout, nerr
         logical :: running
 
-        if (c_associated(fp%handle%stdin_file)) then
-            ierr = fclose_c(fp%handle%stdin_file)
-            fp%handle%stdin_file = c_null_ptr
-        end if
+        call subprocess_close_stdin_c(fp%handle)
 
         fp%stdout_buffer = ''
         fp%stderr_buffer = ''
@@ -545,7 +548,7 @@ contains
         integer, intent(out)                        :: nread
         !private
         integer(c_int) :: available
-        integer(c_long) :: l
+        integer(c_int) :: l
         character(BUFFER_SIZE) :: buf
 
         nread = 0
@@ -553,9 +556,9 @@ contains
             available = subprocess_available_c(fp%handle, stream)
             if (available <= 0) exit
             if (stream == STDOUT_STREAM) then
-                l = subprocess_read_stdout_c(fp%handle, buf, int(min(available, BUFFER_SIZE), c_long))
+                l = subprocess_read_stdout_c(fp%handle, buf, min(available, int(BUFFER_SIZE, c_int)))
             else
-                l = subprocess_read_stderr_c(fp%handle, buf, int(min(available, BUFFER_SIZE), c_long))
+                l = subprocess_read_stderr_c(fp%handle, buf, min(available, int(BUFFER_SIZE, c_int)))
             end if
             if (l <= 0) exit
             buffer = buffer // buf(:l)
@@ -575,7 +578,7 @@ contains
         integer(c_int) :: status
 
         status = 0_c_int
-        if (allocated(fp%handle)) then
+        if (c_associated(fp%handle)) then
             status = subprocess_alive_c(fp%handle)
         end if
         alive = (status /= 0)
@@ -593,7 +596,7 @@ contains
         integer :: ierr
 
         ierr = 0
-        if (allocated(fp%handle)) then
+        if (c_associated(fp%handle)) then
             ierr = subprocess_join_c(fp%handle, excode)
         end if
     end subroutine
@@ -611,7 +614,7 @@ contains
         integer(c_int) :: rcode
 
         istat = 0
-        if (allocated(fp%handle)) then
+        if (c_associated(fp%handle)) then
             istat = subprocess_terminate_c(fp%handle)
         end if
         if (present(ierr)) ierr = istat
@@ -639,9 +642,10 @@ contains
         integer(c_int) :: ierr
 
         ierr = 0_c_int
-        if (allocated(fp%handle)) then
+        if (c_associated(fp%handle)) then
             ierr = subprocess_destroy_c(fp%handle)
-            deallocate(fp%handle)
+            call subprocess_free_c(fp%handle)
+            fp%handle = c_null_ptr
         end if
         if (allocated(fp%stdout_buffer)) deallocate(fp%stdout_buffer)
         if (allocated(fp%stderr_buffer)) deallocate(fp%stderr_buffer)

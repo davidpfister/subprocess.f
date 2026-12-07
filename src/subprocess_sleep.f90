@@ -13,8 +13,6 @@ module subprocess_sleep
         subroutine sleep_c(millseconds) bind(c, name='c_sleep')
             import :: c_int
             implicit none
-            !DEC$ ATTRIBUTES STDCALL :: sleep_c
-            !GCC$ ATTRIBUTES STDCALL :: sleep_c
             integer(c_int), intent(in), value :: millseconds
         end subroutine
         !! @endcond

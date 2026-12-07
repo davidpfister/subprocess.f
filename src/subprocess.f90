@@ -1,15 +1,6 @@
 !> @file
 !! @defgroup group_subprocess Subprocess
 !! @brief @link subprocess::process Subprocess @endlink module
-!> @cond
-#ifdef _WIN32
-#define PATH_MAX 255
-#define MAX_ARG_STRLEN 8191
-#else
-#define PATH_MAX 4095
-#define MAX_ARG_STRLEN 131071
-#endif
-!> @endcond
 module subprocess
     use subprocess_handler
     use, intrinsic :: iso_c_binding
@@ -1044,14 +1035,14 @@ contains
     !! @return The command with a native executable path.
     !!
     !! @b Remarks
-    pure function native_executable(path) result(res)
+    function native_executable(path) result(res)
         character(*), intent(in) :: path
         character(:), allocatable :: res
         !private
         integer :: i, last
 
         res = trim(adjustl(path))
-#ifdef _WIN32
+        if (.not. is_windows()) return
         if (len(res) == 0) return
         if (res(1:1) == '"') then
             last = index(res(2:), '"')
@@ -1063,7 +1054,6 @@ contains
         do i = 1, last
             if (res(i:i) == '/') res(i:i) = achar(92) !backslash
         end do
-#endif
     end function
 
     !> @brief Gets the current time in milliseconds.

@@ -39,6 +39,7 @@
 #endif
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_MSC_VER)
@@ -64,7 +65,17 @@
 #error Non clang, non gcc, non MSVC compiler found!
 #endif
 
+#if defined(_WIN32)
+#define SUBPROCESS_API __declspec(dllexport)
+#define SUBPROCESS_CDECL __cdecl
+#else
+#define SUBPROCESS_API SUBPROCESS_ATTRIBUTE(visibility("default"))
+#define SUBPROCESS_CDECL
+#endif
+
+#ifdef __cplusplus
 extern "C" {
+#endif
 
 	enum subprocess_option_e {
 		// stdout and stderr are the same FILE.
@@ -86,7 +97,7 @@ extern "C" {
 		subprocess_option_search_user_path = 0x10
 	};
 
-	__declspec(dllexport) void __cdecl c_sleep(int milliseconds);
+	SUBPROCESS_API void SUBPROCESS_CDECL c_sleep(int milliseconds);
 
 	/// @brief Create a process.
 	/// @param command_line An array of strings for the command line to execute for
@@ -96,7 +107,7 @@ extern "C" {
 	/// @param options A bit field of subprocess_option_e's to pass.
 	/// @param out_process The newly created process.
 	/// @return On success zero is returned.
-	__declspec(dllexport) int __cdecl subprocess_create(char* command_line,
+	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_create(char* command_line,
 		int options,
 		struct subprocess_s* out_process);
 
@@ -114,7 +125,7 @@ extern "C" {
 	///
 	/// If `options` contains `subprocess_option_inherit_environment`, then
 	/// `environment` must be NULL.
-	__declspec(dllexport) int __cdecl
+	SUBPROCESS_API int SUBPROCESS_CDECL
 		subprocess_create_ex(char* command_line, int options,
 			const char* const environment[],
 			struct subprocess_s* out_process);
@@ -125,7 +136,7 @@ extern "C" {
 	///
 	/// The file returned can be written to by the parent process to feed data to
 	/// the standard input of the process.
-	__declspec(dllexport) subprocess_pure FILE* __cdecl
+	SUBPROCESS_API subprocess_pure FILE* SUBPROCESS_CDECL
 		subprocess_stdin(struct subprocess_s* process);
 
 	/// @brief Get the standard output file for a process.
@@ -134,7 +145,7 @@ extern "C" {
 	///
 	/// The file returned can be read from by the parent process to read data from
 	/// the standard output of the child process.
-	__declspec(dllexport) subprocess_pure FILE* __cdecl
+	SUBPROCESS_API subprocess_pure FILE* SUBPROCESS_CDECL
 		subprocess_stdout(struct subprocess_s* process);
 
 	/// @brief Get the standard error file for a process.
@@ -147,7 +158,7 @@ extern "C" {
 	/// If the process was created with the subprocess_option_combined_stdout_stderr
 	/// option bit set, this function will return NULL, and the subprocess_stdout
 	/// function should be used for both the standard output and error combined.
-	__declspec(dllexport) subprocess_pure FILE* __cdecl
+	SUBPROCESS_API subprocess_pure FILE* SUBPROCESS_CDECL
 		subprocess_stderr(struct subprocess_s* process);
 
 	/// @brief Wait for a process to finish execution.
@@ -157,7 +168,7 @@ extern "C" {
 	/// @return On success zero is returned.
 	///
 	/// Joining a process will close the stdin pipe to the process.
-	__declspec(dllexport) int __cdecl subprocess_join(struct subprocess_s* process,
+	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_join(struct subprocess_s* process,
 		int* const out_return_code);
 
 	/// @brief Destroy a previously created process.
@@ -166,7 +177,7 @@ extern "C" {
 	///
 	/// If the process to be destroyed had not finished execution, it may out live
 	/// the parent process.
-	__declspec(dllexport) int __cdecl subprocess_destroy(struct subprocess_s* process);
+	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_destroy(struct subprocess_s* process);
 
 	/// @brief Terminate a previously created process.
 	/// @param process The process to terminate.
@@ -174,7 +185,7 @@ extern "C" {
 	///
 	/// If the process to be destroyed had not finished execution, it will be
 	/// terminated (i.e killed).
-	__declspec(dllexport) int __cdecl subprocess_terminate(struct subprocess_s* process);
+	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_terminate(struct subprocess_s* process);
 
 	/// @brief Read the standard output from the child process.
 	/// @param process The process to read from.
@@ -186,7 +197,7 @@ extern "C" {
 	/// The only safe way to read from the standard output of a process during it's
 	/// execution is to use the `subprocess_option_enable_async` option in
 	/// conjunction with this method.
-	__declspec(dllexport) unsigned __cdecl
+	SUBPROCESS_API unsigned SUBPROCESS_CDECL
 		subprocess_read_stdout(struct subprocess_s* process, char* const buffer,
 			unsigned size);
 
@@ -200,25 +211,25 @@ extern "C" {
 	/// The only safe way to read from the standard error of a process during it's
 	/// execution is to use the `subprocess_option_enable_async` option in
 	/// conjunction with this method.
-	__declspec(dllexport) unsigned __cdecl
+	SUBPROCESS_API unsigned SUBPROCESS_CDECL
 		subprocess_read_stderr(struct subprocess_s* process, char* const buffer,
 			unsigned size);
 
 	/// @brief Returns if the subprocess is currently still alive and executing.
 	/// @param process The process to check.
 	/// @return If the process is still alive non-zero is returned.
-	__declspec(dllexport) int __cdecl subprocess_alive(struct subprocess_s* process);
+	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_alive(struct subprocess_s* process);
 
 	/// @brief Wait for the stdout handle for a given time.
 	/// @param process The process to check.
 	/// @param timeout_ms the time to wait.
-	__declspec(dllexport) int __cdecl subprocess_wait_stdout(struct subprocess_s* process,
+	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_wait_stdout(struct subprocess_s* process,
 		int timeout_ms);
 
 	/// @brief Wait for the stdout handle for a given time.
 	/// @param process The process to check.
 	/// @param timeout_ms the time to wait.
-	__declspec(dllexport) int __cdecl subprocess_wait_stderr(struct subprocess_s* process,
+	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_wait_stderr(struct subprocess_s* process,
 		int timeout_ms);
 
 	/// @brief Number of bytes that can be read from the child process without blocking.
@@ -227,8 +238,27 @@ extern "C" {
 	/// @return The number of bytes available. 0 if no data is available, at the
 	/// end of the stream, on error, or for the standard error when it is combined
 	/// with the standard output.
-	__declspec(dllexport) int __cdecl subprocess_available(struct subprocess_s* process,
+	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_available(struct subprocess_s* process,
 		int which);
+
+	/// @brief Allocate a zero-initialized process structure, for callers that
+	/// cannot know its platform-dependent layout (e.g. Fortran).
+	/// @return The new structure, or NULL if out of memory.
+	SUBPROCESS_API struct subprocess_s* SUBPROCESS_CDECL subprocess_alloc(void);
+
+	/// @brief Release a structure obtained from subprocess_alloc. The process must
+	/// have been destroyed first.
+	/// @param process The structure to release (can be NULL).
+	SUBPROCESS_API void SUBPROCESS_CDECL subprocess_free(struct subprocess_s* process);
+
+	/// @brief Close the standard input of the child process, which then reads the
+	/// end of file.
+	/// @param process The process.
+	SUBPROCESS_API void SUBPROCESS_CDECL subprocess_close_stdin(struct subprocess_s* process);
+
+	/// @brief Tell whether the library was built for Windows.
+	/// @return 1 on Windows, 0 otherwise.
+	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_is_windows(void);
 
 #define SUBPROCESS_CAST(type, x) static_cast<type>(x)
 #define SUBPROCESS_PTR_CAST(type, x) reinterpret_cast<type>(x)
@@ -244,6 +274,7 @@ extern "C" {
 #include <sys/wait.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <poll.h>
 #endif
 
 #if defined(_WIN32)
@@ -494,6 +525,111 @@ extern "C" {
 	}
 #endif
 
+#if !defined(_WIN32)
+	// Splits a command line into an argv array, with the rules of the Microsoft
+	// Universal C runtime (UCRT), so that a command line gives the same arguments
+	// on every platform:
+	// - arguments are separated by blanks (space, tab);
+	// - a double quoted section may contain blanks, "" inside quotes is a literal quote;
+	// - 2n backslashes followed by a quote give n backslashes and toggle the quotes;
+	// - 2n+1 backslashes followed by a quote give n backslashes and a literal quote;
+	// - other backslashes are literal.
+	// On success, *out_argv is a NULL-terminated array of pointers into *out_storage.
+	// Both must be released with free(). Returns 0 on success, -1 on failure or for
+	// an empty command line.
+	static const char subprocess_backslash = 0x5C;
+
+	static int subprocess_split_command_line(const char* commandLine,
+		char*** out_argv, char** out_storage) {
+		const size_t len = strlen(commandLine);
+		const char* p = commandLine;
+		char* storage;
+		char* d;
+		char** argv;
+		size_t argc = 0;
+		size_t n;
+		size_t k;
+		int quoted;
+
+		*out_argv = SUBPROCESS_NULL;
+		*out_storage = SUBPROCESS_NULL;
+
+		// The arguments are never longer than the command line, and an argument
+		// consumes at least two characters (itself and a separator, or "").
+		storage = SUBPROCESS_CAST(char*, malloc(len + 1));
+		argv = SUBPROCESS_CAST(char**, malloc((len / 2 + 2) * sizeof(char*)));
+		if (!storage || !argv) {
+			free(storage);
+			free(argv);
+			return -1;
+		}
+
+		d = storage;
+		for (;;) {
+			while (*p == ' ' || *p == '\t') {
+				p++;
+			}
+			if ('\0' == *p) {
+				break;
+			}
+
+			argv[argc++] = d;
+			quoted = 0;
+			for (;;) {
+				if (subprocess_backslash == *p) {
+					n = 0;
+					while (subprocess_backslash == *p) {
+						n++;
+						p++;
+					}
+					if ('"' == *p) {
+						for (k = 0; k < n / 2; k++) {
+							*d++ = subprocess_backslash;
+						}
+						if (n % 2) {
+							*d++ = '"';
+							p++;
+						}
+					}
+					else {
+						for (k = 0; k < n; k++) {
+							*d++ = subprocess_backslash;
+						}
+					}
+				}
+				else if ('"' == *p) {
+					if (quoted && '"' == p[1]) {
+						*d++ = '"';
+						p += 2;
+					}
+					else {
+						quoted = !quoted;
+						p++;
+					}
+				}
+				else if ('\0' == *p || (!quoted && (*p == ' ' || *p == '\t'))) {
+					break;
+				}
+				else {
+					*d++ = *p++;
+				}
+			}
+			*d++ = '\0';
+		}
+		argv[argc] = SUBPROCESS_NULL;
+
+		if (0 == argc) {
+			free(storage);
+			free(argv);
+			return -1;
+		}
+
+		*out_argv = argv;
+		*out_storage = storage;
+		return 0;
+	}
+#endif
+
 	int subprocess_create(char* commandLine, int options,
 		struct subprocess_s* out_process) {
 		return subprocess_create_ex(commandLine, options, SUBPROCESS_NULL,
@@ -503,6 +639,9 @@ extern "C" {
 	int subprocess_create_ex(char* commandLine, int options,
 		const char* const environment[],
 		struct subprocess_s* out_process) {
+		if (SUBPROCESS_NULL == out_process) {
+			return -1;
+		}
 #if defined(_WIN32)
 		int fd;
 		void* rd = SUBPROCESS_NULL;
@@ -795,6 +934,8 @@ extern "C" {
 		char* const empty_environment[1] = { SUBPROCESS_NULL };
 		posix_spawn_file_actions_t actions;
 		char* const* used_environment;
+		char** argv = SUBPROCESS_NULL;
+		char* argv_storage = SUBPROCESS_NULL;
 
 		if (subprocess_option_inherit_environment ==
 			(options & subprocess_option_inherit_environment)) {
@@ -809,6 +950,10 @@ extern "C" {
 		out_process->child = 0;
 		out_process->return_status = 0;
 		out_process->alive = 0;
+
+		if (0 != subprocess_split_command_line(commandLine, &argv, &argv_storage)) {
+			goto fail;
+		}
 
 		if (0 != pipe(stdinfd)) {
 			stdinfd[0] = stdinfd[1] = -1;
@@ -900,15 +1045,15 @@ extern "C" {
 #endif
 		if (subprocess_option_search_user_path ==
 			(options & subprocess_option_search_user_path)) {
-			if (0 != posix_spawnp(&child, commandLine, &actions, SUBPROCESS_NULL,
-				commandLine,
+			if (0 != posix_spawnp(&child, argv[0], &actions, SUBPROCESS_NULL,
+				argv,
 				used_environment)) {
 				goto fail;
 			}
 		}
 		else {
-			if (0 != posix_spawn(&child, commandLine, &actions, SUBPROCESS_NULL,
-				commandLine,
+			if (0 != posix_spawn(&child, argv[0], &actions, SUBPROCESS_NULL,
+				argv,
 				used_environment)) {
 				goto fail;
 			}
@@ -976,9 +1121,13 @@ extern "C" {
 		out_process->alive = 1;
 
 		posix_spawn_file_actions_destroy(&actions);
+		free(argv);
+		free(argv_storage);
 		return (int)child;
 
 	fail:
+		free(argv);
+		free(argv_storage);
 		if (actions_initialized) {
 			posix_spawn_file_actions_destroy(&actions);
 		}
@@ -1317,11 +1466,10 @@ extern "C" {
 			return -1;
 	}
 
-		struct pollfd pfd = {
-			.fd = fd,
-			.events = POLLIN,
-			.revents = 0
-		};
+		struct pollfd pfd;
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
 
 		int ret = poll(&pfd, 1, timeout_ms);
 
@@ -1371,11 +1519,10 @@ extern "C" {
 			return -1;
 		}
 
-		struct pollfd pfd = {
-			.fd = fd,
-			.events = POLLIN,
-			.revents = 0
-		};
+		struct pollfd pfd;
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
 
 		int ret = poll(&pfd, 1, timeout_ms);
 
@@ -1386,6 +1533,30 @@ extern "C" {
 			return 0;
 		}
 		return -1;
+#endif
+	}
+
+	struct subprocess_s* subprocess_alloc(void) {
+		return SUBPROCESS_CAST(struct subprocess_s*,
+			calloc(1, sizeof(struct subprocess_s)));
+	}
+
+	void subprocess_free(struct subprocess_s* process) {
+		free(process);
+	}
+
+	void subprocess_close_stdin(struct subprocess_s* process) {
+		if (process && process->stdin_file) {
+			fclose(process->stdin_file);
+			process->stdin_file = SUBPROCESS_NULL;
+		}
+	}
+
+	int subprocess_is_windows(void) {
+#if defined(_WIN32)
+		return 1;
+#else
+		return 0;
 #endif
 	}
 
@@ -1455,4 +1626,6 @@ extern "C" {
 	}
 
 #endif
+#ifdef __cplusplus
 } // extern "C"
+#endif
