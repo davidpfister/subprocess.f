@@ -885,7 +885,8 @@ contains
             res = this%excode
         else
             if (this%has_exited()) then
-                res = 0
+                call this%wait() !retrieves the exit code of the terminated process
+                res = this%excode
             else
                 res = int(z'017F')  !the process is still running
             end if
@@ -934,6 +935,7 @@ contains
     subroutine process_wait(this)
         class(process), intent(inout) :: this
 
+        if (.not. allocated(this%excode)) allocate(this%excode)
         call internal_wait(this%ptr, this%excode)
         this%is_running = internal_isalive(this%ptr)
     end subroutine
@@ -1024,7 +1026,7 @@ contains
         type(process), intent(inout) :: this
 
         nullify(this%stdout)
-        nullify(this%stdout)
+        nullify(this%stderr)
 
         this%isasync = .false.
         call internal_finalize(this%ptr)

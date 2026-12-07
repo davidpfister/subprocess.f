@@ -8,11 +8,20 @@ module test_subs
               dirpath, incpath, &
               setvar
 
+!CreateProcess does not resolve relative paths with forward slashes, hence the backslashes on Windows
 #ifndef _FPM
+#ifdef _WIN32
+    character(*), parameter :: dirpath = 'TestData\'
+#else
     character(*), parameter :: dirpath = 'TestData/'
+#endif
     character(*), parameter :: incpath = '../include'
 #else
+#ifdef _WIN32
+    character(*), parameter :: dirpath = 'tests\TestData\'
+#else
     character(*), parameter :: dirpath = 'tests/TestData/'
+#endif
     character(*), parameter :: incpath = 'include'
 #endif
     
@@ -483,6 +492,39 @@ TESTPROGRAM(main)
 #if !((defined(__arm64__) && defined(__APPLE__)) || defined(__aarch64__))
         EXPECT_NE(p%exit_code(), 0)
 #endif
+    END_TEST
+
+    TEST('process_fail_divzero_async')
+        use subprocess
+        use test_subs
+
+        character(*), parameter :: commandline = 'process_fail_divzero'
+        type(process) :: p
+
+        p = process(dirpath//commandline)
+        call runasync(p)
+        call wait(p)
+
+        EXPECT_TRUE(p%has_exited())
+#if !((defined(__arm64__) && defined(__APPLE__)) || defined(__aarch64__))
+        EXPECT_NE(p%exit_code(), 0)
+#endif
+    END_TEST
+
+    TEST('process_stdout_short')
+        use subprocess
+        use test_subs
+
+        character(*), parameter :: commandline = 'process_stdout_short'
+        type(process) :: p
+        character(:), allocatable :: res
+
+        p = process(dirpath//commandline)
+        call run(p)
+
+        EXPECT_TRUE(p%exit_code() == 0)
+        call read_stdout(p, res)
+        EXPECT_STREQ(res, '7')
     END_TEST
 
 END_TESTPROGRAM

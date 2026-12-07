@@ -395,12 +395,10 @@ contains
                 end if
             end do
             n = len(output) - len(eol)
-            if (n > 0) then
+            if (n >= 0) then
                 if (output(n + 1:) == eol) then
                     output = adjustl(output(:n))
                 end if
-            else
-                output = ''
             end if
         else
             output = ''
@@ -439,12 +437,10 @@ contains
                 end if
             end do
             n = len(output) - len(eol)
-            if (n > 0) then
+            if (n >= 0) then
                 if (output(n + 1:) == eol) then
                     output = adjustl(output(:n))
                 end if
-            else
-                output = ''
             end if
         else
             output = ''
@@ -481,6 +477,7 @@ contains
         integer :: ierr
 
         ierr = 0
+        excode = 0
         if (allocated(fp%handle)) then
             ierr = subprocess_join_c(fp%handle, excode)
         end if
