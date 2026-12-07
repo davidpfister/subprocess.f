@@ -85,6 +85,11 @@ Alternatively, the compiler can be set using fpm environment variables.
 set FPM_FC=ifort
 ```
 
+On macOS, compile the C++ part of the library with Apple Clang: GCC (e.g. Homebrew's `g++`) cannot parse the system headers of the recent SDKs (macOS 26).
+```bash
+fpm build --c-compiler clang --cxx-compiler clang++
+```
+
 Besides the build command, several commands are also available:
 ```bash
 @prettify
