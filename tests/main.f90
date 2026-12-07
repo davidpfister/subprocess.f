@@ -6,7 +6,7 @@ module test_subs
     public :: write_stdout,     &
               output, stdin,    &
               dirpath, incpath, &
-              setvar
+              setvar, chomp
 
 #ifndef _FPM
     character(*), parameter :: dirpath = 'TestData/'
@@ -27,6 +27,20 @@ module test_subs
     
         output = trim(msg)
     end subroutine
+
+    !> Removes the line endings and the blanks around a raw output.
+    function chomp(str) result(res)
+        character(*), intent(in) :: str
+        character(:), allocatable :: res
+        integer :: n
+
+        n = len(str)
+        do while (n > 0)
+            if (str(n:n) /= achar(10) .and. str(n:n) /= achar(13)) exit
+            n = n - 1
+        end do
+        res = trim(adjustl(str(:n)))
+    end function
 
     subroutine setvar(name, value, ierr)
         use iso_c_binding
@@ -144,7 +158,7 @@ TESTPROGRAM(main)
         call run(p)
     
         EXPECT_TRUE(p%exit_code() == 0)
-        EXPECT_STREQ(output, 'Hello from child!')
+        EXPECT_STREQ(trim(adjustl(output)), 'Hello from child!')
     END_TEST
     
     TEST('process_return_zero')
@@ -174,7 +188,7 @@ TESTPROGRAM(main)
         call run(p)
         call read_stdout(p, res)
         EXPECT_TRUE(p%exit_code() == 0)
-        EXPECT_STREQ(res, '42')
+        EXPECT_STREQ(trim(adjustl(res)), '42')
     END_TEST
     
     TEST('subprocess_return_argc')
@@ -189,7 +203,7 @@ TESTPROGRAM(main)
         call run(p, 'foo', 'bar', 'baz', 'faz')
         call read_stdout(p, res)
         EXPECT_TRUE(p%exit_code() == 0)
-        EXPECT_STREQ(res, '4')
+        EXPECT_STREQ(trim(adjustl(res)), '4')
     END_TEST
     
     TEST('subprocess_return_argv')
@@ -204,7 +218,7 @@ TESTPROGRAM(main)
         call run(p, char(10)//char(13)//char(10)//'13')
         call read_stdout(p, res)
         EXPECT_TRUE(p%exit_code() == 0)
-        EXPECT_STREQ(res, '13')
+        EXPECT_STREQ(trim(adjustl(res)), '13')
     END_TEST
     
     TEST('subprocess_return_stdin')
@@ -214,44 +228,23 @@ TESTPROGRAM(main)
         type(process) :: p
         character(:), allocatable :: res
         character(*), parameter :: commandline = 'process_return_stdin'
-        
-        p = process(dirpath//commandline, stdin=stdin)       
+        character(*), parameter :: msg = 'abba_are_great!'
+        integer :: i
+
+        !the child echoes each line of its standard input until it reads '!'
+        p = process(dirpath//commandline, stdin=stdin)
         call runasync(p)
-        
-        call stdin(p, 'a')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'b')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'b')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'a')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, '_')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'a')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'r')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'e')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, '_')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'g')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'r')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'e')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 'a')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, 't')
-        EXPECT_FALSE(p%has_exited())
-        call stdin(p, '!')
+
+        do i = 1, len(msg)
+            EXPECT_FALSE(p%has_exited())
+            call stdin(p, msg(i:i) // new_line('a'))
+            call read_stdout(p, res, timeout=5000)
+            EXPECT_STREQ(res, msg(i:i))
+        end do
+
         call wait(p)
-        
-        call read_stdout(p, res)
         EXPECT_TRUE(p%has_exited())
-        EXPECT_STREQ(res, 'abba_are_great!')
+        EXPECT_EQ(p%exit_code(), 0)
     END_TEST
     
     TEST('subprocess_return_stdin_count')
@@ -269,7 +262,7 @@ TESTPROGRAM(main)
         call stdin(p, temp)
         call wait(p)
         call read_stdout(p, res)
-        EXPECT_EQ(res, '40')
+        EXPECT_EQ(chomp(res), '40')
     END_TEST
     
     TEST('subprocess_ping')
@@ -453,9 +446,9 @@ TESTPROGRAM(main)
         EXPECT_EQ(ierr, 0)
         p = process(dirpath//commandline)
 
-        call run(p, option_none)
+        call run(p, option_no_inherit_environment)
         call read_stdout(p, res)
-        EXPECT_STREQ(res, '0')
+        EXPECT_STREQ(trim(adjustl(res)), '0')
 
         EXPECT_TRUE(p%exit_code() == 0)
     END_TEST
@@ -475,7 +468,7 @@ TESTPROGRAM(main)
         
         call run(p, option_inherit_environment)
         call read_stdout(p, res)
-        EXPECT_STREQ(res, '42')
+        EXPECT_STREQ(trim(adjustl(res)), '42')
         
         EXPECT_TRUE(p%exit_code() == 0)
     END_TEST
@@ -576,7 +569,7 @@ TESTPROGRAM(main)
 
         EXPECT_EQ(p%exit_code(), 0)
         call read_stdout(p, res)
-        EXPECT_STREQ(res, 'Hello from child!')
+        EXPECT_STREQ(trim(adjustl(res)), 'Hello from child!')
     END_TEST
 
     TEST('process_large_output')
@@ -667,7 +660,7 @@ TESTPROGRAM(main)
         EXPECT_TRUE(p%has_exited())
         EXPECT_EQ(p%exit_code(), 0)
         call read_stdout(p, res)
-        EXPECT_STREQ(res, 'Hello from child!')
+        EXPECT_STREQ(chomp(res), 'Hello from child!')
     END_TEST
 
     TEST('process_copy_waitall')
@@ -712,7 +705,7 @@ TESTPROGRAM(main)
         EXPECT_EQ(procs(1)%exit_code(), 0)
         EXPECT_EQ(p1%exit_code(), 0)
         call read_stdout(procs(1), res)
-        EXPECT_STREQ(res, 'Hello from child!')
+        EXPECT_STREQ(chomp(res), 'Hello from child!')
     END_TEST
 
     TEST('process_copy_temporaries_keep_child')
@@ -813,5 +806,227 @@ TESTPROGRAM(main)
         EXPECT_EQ(after, before)
     END_TEST
 #endif
+
+    TEST('process_output_exact')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        character(:), allocatable :: res, expected
+
+        !leading blanks and blanks at the boundaries of the 4 KB read chunks are kept,
+        !only the final end of line is removed
+        expected = '  lead' // repeat(' ', 9000) // 'x  '
+        p = process(dirpath//'process_stdout_blanks')
+        call run(p)
+        call read_stdout(p, res)
+        EXPECT_EQ(len(res), len(expected))
+        EXPECT_TRUE(res == expected)
+    END_TEST
+
+    TEST('process_quote')
+        use subprocess
+        use test_subs
+
+        character, parameter :: bs = achar(92)
+
+        EXPECT_STREQ(quote('abc'), 'abc')
+        EXPECT_STREQ(quote(''), '""')
+        EXPECT_STREQ(quote('a b'), '"a b"')
+        EXPECT_STREQ(quote('a "b"'), '"a ' // bs // '"b' // bs // '""')
+        EXPECT_STREQ(quote('d ' // bs), '"d ' // bs // bs // '"')
+        EXPECT_STREQ(quote('a' // bs // bs // '"'), '"a' // repeat(bs, 5) // '""')
+        EXPECT_EQ(len(quote('a ')), 4)
+    END_TEST
+
+    TEST('process_quoted_arguments')
+        use subprocess
+        use test_subs
+
+        character, parameter :: bs = achar(92)
+        type(process) :: p
+        character(:), allocatable :: res, expected
+
+        expected = '[a b][][say "hi"][d ' // bs // '][x][y][e' // bs // bs // '"]'
+        p = process(dirpath//'process_stdout_args')
+
+        !raw pieces are split by the child, quoted arguments reach it unchanged
+        call run(p, quote('a b'), quote(''), quote('say "hi"'), quote('d ' // bs), 'x y ' // quote('e' // bs // bs // '"'))
+        call read_stdout(p, res)
+        EXPECT_STREQ(res, expected)
+
+        !the same command line is built for asynchronous runs
+        call runasync(p, quote('a b'), quote(''), quote('say "hi"'), quote('d ' // bs), 'x y ' // quote('e' // bs // bs // '"'))
+        call wait(p)
+        call read_stdout(p, res)
+        EXPECT_STREQ(res, expected)
+    END_TEST
+
+    TEST('process_async_arguments_line_feeds')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        character(:), allocatable :: res
+
+        !line feeds and carriage returns are replaced by spaces, as in synchronous runs
+        p = process(dirpath//'process_return_argv')
+        call runasync(p, char(10)//char(13)//char(10)//'13')
+        call wait(p)
+        EXPECT_EQ(p%exit_code(), 0)
+        call read_stdout(p, res)
+        EXPECT_STREQ(chomp(res), '13')
+    END_TEST
+
+    TEST('process_options_combine')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        character(:), allocatable :: res
+        integer :: ierr
+
+        call setvar('PROCESS_ENV_TEST', '7', ierr)
+        EXPECT_EQ(ierr, 0)
+        p = process(dirpath//'process_inherit_environment')
+
+        !option_none keeps the defaults: the environment is inherited
+        call run(p, option_none)
+        call read_stdout(p, res)
+        EXPECT_STREQ(trim(adjustl(res)), '7')
+
+        !the opt-out combines with other flags
+        call run(p, ior(option_no_inherit_environment, option_combined_stdout_stderr))
+        call read_stdout(p, res)
+        EXPECT_STREQ(trim(adjustl(res)), '0')
+
+        !other flags do not drop the inheritance
+        call run(p, option_combined_stdout_stderr)
+        call read_stdout(p, res)
+        EXPECT_STREQ(trim(adjustl(res)), '7')
+
+        call runasync(p, option_no_inherit_environment)
+        call wait(p)
+        call read_stdout(p, res)
+        EXPECT_STREQ(chomp(res), '0')
+    END_TEST
+
+    TEST('process_exit_time')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        real(kind(1.d0)) :: t
+
+        p = process(dirpath//'hello_world')
+        call run(p)
+        t = p%exit_time()
+        EXPECT_TRUE(t >= 0)
+        EXPECT_TRUE(t < 60000)
+    END_TEST
+
+    TEST('process_exit_code_running')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+
+        !the child waits for its standard input
+        p = process(dirpath//'process_return_stdin')
+        call runasync(p)
+        EXPECT_EQ(p%exit_code(), 259)
+        call kill(p)
+        call wait(p)
+        EXPECT_FALSE(p%exit_code() == 259)
+    END_TEST
+
+    TEST('process_writeto_keeps_blanks')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        character(:), allocatable :: res
+
+        p = process(dirpath//'process_stdin_length', stdin=stdin)
+        call runasync(p)
+        call stdin(p, 'ab   ')
+        call stdin(p, 'c' // new_line('a'))
+        call wait(p)
+        call read_stdout(p, res)
+        EXPECT_STREQ(chomp(res), '6')
+    END_TEST
+
+    TEST('process_sleep_default')
+        use subprocess
+        use test_subs
+        use, intrinsic :: iso_fortran_env, only: int64
+
+        integer(int64) :: c0, c1, rate
+
+        call system_clock(c0, rate)
+        call sleep() !100 ms by default
+        call system_clock(c1)
+        EXPECT_TRUE((c1 - c0) * 1000 >= 50 * rate)
+    END_TEST
+
+    TEST('process_read_timeout_expires')
+        use subprocess
+        use test_subs
+        use, intrinsic :: iso_fortran_env, only: int64
+
+        type(process) :: p
+        character(:), allocatable :: res
+        integer(int64) :: c0, c1, rate
+
+        !the child waits for its standard input and writes nothing
+        p = process(dirpath//'process_return_stdin')
+        call runasync(p)
+
+        call system_clock(c0, rate)
+        call read_stdout(p, res, timeout=200)
+        call system_clock(c1)
+        EXPECT_EQ(len(res), 0)
+        EXPECT_TRUE((c1 - c0) * 1000 >= 150 * rate)
+
+        !without timeout, the read does not wait
+        call system_clock(c0, rate)
+        call read_stdout(p, res)
+        call system_clock(c1)
+        EXPECT_EQ(len(res), 0)
+        EXPECT_TRUE((c1 - c0) * 1000 < 150 * rate)
+
+        call kill(p)
+        call wait(p)
+    END_TEST
+
+    TEST('process_read_timeout_end_of_stream')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        character(:), allocatable :: res
+
+        !a read without time limit returns once the child closes the stream by exiting
+        p = process(dirpath//'process_return_zero')
+        call runasync(p, '0')
+        call read_stdout(p, res, timeout=-1)
+        EXPECT_EQ(len(res), 0)
+        call wait(p)
+        EXPECT_EQ(p%exit_code(), 0)
+    END_TEST
+
+    TEST('process_read_timeout_stderr')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        character(:), allocatable :: res
+
+        p = process(dirpath//'process_stderr_argv')
+        call runasync(p, 'foo', 'bar')
+        call read_stderr(p, res, timeout=5000)
+        EXPECT_TRUE(index(res, 'foo') == 1)
+        call wait(p)
+    END_TEST
 
 END_TESTPROGRAM

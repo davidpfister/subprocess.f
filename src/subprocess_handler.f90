@@ -30,6 +30,7 @@ module subprocess_handler
             option_enable_async,             &
             option_no_window,                &
             option_search_user_path,         &
+            option_no_inherit_environment,   &
             option_enum
 
     character(*), parameter :: CR = char(13)
@@ -78,13 +79,19 @@ module subprocess_handler
     type(registry_entry), allocatable :: registry(:)
 
     !> Option enumerator type
-    !! @li **option_none**                      : default option
+    !! @li **option_none**                      : default options only (see below).
     !! @li **option_combined_stdout_stderr**    : stdout and stderr are the same FILE.
     !! @li **option_inherit_environment**       : The child process should inherit the environment variables of the parent.
     !! @li **option_enable_async**              : Enable asynchronous reading of stdout/stderr before it has completed.
     !! @li **option_no_window**                 : Enable the child process to be spawned with no window visible if supported by the platform.
     !! @li **option_search_user_path**          : Search for program names in the PATH variable. Always enabled on Windows. @note
     !! this will **not** search for paths in any provided custom environment and instead uses the PATH of the spawning process.
+    !! @li **option_no_inherit_environment**    : The child process starts with an empty environment.
+    !!
+    !! By default, the child process inherits the environment and the program is looked up in PATH.
+    !! The options given are added to these defaults: they combine with `ior()` or as an array,
+    !! and option_none adds nothing. option_no_inherit_environment removes the inheritance of
+    !! the environment.
     !! @ingroup group_subprocess_handler
     enum, bind(c)
         enumerator :: option_none = 0
@@ -93,6 +100,7 @@ module subprocess_handler
         enumerator :: option_enable_async = 4
         enumerator :: option_no_window = 8
         enumerator :: option_search_user_path = 16
+        enumerator :: option_no_inherit_environment = 32
     end enum
 
     integer, parameter :: option_enum = kind(option_none)
@@ -144,6 +152,16 @@ module subprocess_handler
             import
             implicit none
             type(c_ptr), value :: process
+        end function
+
+        integer(c_int) function subprocess_read_wait_c(process, which, buffer, size, timeout) bind(C, name='subprocess_read_wait')
+            import
+            implicit none
+            type(c_ptr), value :: process
+            integer(c_int), value :: which
+            character(c_char), intent(inout) :: buffer(*)
+            integer(c_int), value :: size
+            integer(c_int), value :: timeout
         end function
 
         integer(c_int) function subprocess_read_stdout_c(process, buffer, size) bind(C, name='subprocess_read_stdout')
@@ -287,26 +305,10 @@ contains
         type(handle_pointer), intent(inout)     :: fp
         integer(c_int), intent(out)             :: excode
         !private
-        integer :: ierr, i
+        integer :: ierr
         integer(option_enum) :: opt
 
-        opt = DEFAULT_OPTIONS
-        select rank (o => options)
-        rank(0)
-            opt = merge(ior(opt, o), option_none, o /= option_none)
-        rank(1)
-            do i = 1, size(o)
-                if (o(i) == option_none) then
-                    opt = option_none
-                    exit
-                end if
-                opt = ior(opt, o(i))
-            end do
-        rank default
-            opt = DEFAULT_OPTIONS
-        end select
-        !the program is looked up in PATH on every platform, as Windows always does
-        opt = ior(opt, option_search_user_path)
+        opt = resolve_options(options, .false.)
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
@@ -366,26 +368,10 @@ contains
         type(handle_pointer), intent(inout)     :: fp
         integer(c_int), intent(out)             :: excode
         !private
-        integer :: ierr, i
+        integer :: ierr
         integer(option_enum) :: opt
 
-        opt = ior(option_enable_async, DEFAULT_OPTIONS)
-        select rank (o => options)
-        rank(0)
-            opt = merge(ior(opt, o), option_enable_async, o /= option_none)
-        rank(1)
-            do i = 1, size(o)
-                if (o(i) == option_none) then
-                    opt = option_enable_async
-                    exit
-                end if
-                opt = ior(opt, o(i))
-            end do
-        rank default
-            opt = ior(option_enable_async, DEFAULT_OPTIONS)
-        end select
-        !the program is looked up in PATH on every platform, as Windows always does
-        opt = ior(opt, option_search_user_path)
+        opt = resolve_options(options, .true.)
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
@@ -399,6 +385,40 @@ contains
             !the handle content is undefined after a failed creation: drop it
             call internal_unregister(fp)
         end if
+    end function
+
+    !> Computes the options passed to the C library.
+    !! The options given are added to DEFAULT_OPTIONS; option_none adds nothing and
+    !! option_no_inherit_environment, which is not known to the C library, removes
+    !! option_inherit_environment. The program is looked up in PATH on every platform,
+    !! as Windows always does.
+    !! @param[in] options A scalar option or an array of options.
+    !! @param[in] async .true. to enable asynchronous reads.
+    !! @return opt The options for subprocess_create.
+    function resolve_options(options, async) result(opt)
+        integer(option_enum), intent(in)    :: options(..)
+        logical, intent(in)                 :: async
+        integer(option_enum) :: opt
+        !private
+        integer(option_enum) :: given
+        integer :: i
+
+        given = option_none
+        select rank (o => options)
+        rank(0)
+            given = o
+        rank(1)
+            do i = 1, size(o)
+                given = ior(given, o(i))
+            end do
+        end select
+
+        opt = ior(DEFAULT_OPTIONS, given)
+        if (iand(given, option_no_inherit_environment) /= 0) then
+            opt = iand(opt, not(ior(option_inherit_environment, option_no_inherit_environment)))
+        end if
+        opt = ior(opt, option_search_user_path)
+        if (async) opt = ior(opt, option_enable_async)
     end function
 
     !> Writes a message to the standard input of a subprocess.
@@ -416,104 +436,111 @@ contains
         if (c_associated(handle_of(fp))) then
             stdin_file = subprocess_stdin_c(handle_of(fp))
             if (c_associated(stdin_file)) then
-                ierr = fputs_c(trim(msg) // c_null_char, stdin_file)
+                ierr = fputs_c(msg // c_null_char, stdin_file)
                 ierr = fflush_c(stdin_file)
             end if
         end if
     end subroutine
 
     !> Reads the standard output from a subprocess.
-    !! This function captures all available output from the subprocess's stdout, trimming trailing
-    !! end-of-line characters based on the platform (CRLF on Windows, LF on others).
+    !! After a synchronous run, the whole output collected while the process ran is returned,
+    !! without its final end of line (LF or CR LF, whatever the platform). For an asynchronous
+    !! process, the next chunk available is returned as written by the child, waiting at most
+    !! `timeout` milliseconds for it.
+    !! Apart from the final end of line, the output is returned unchanged: leading and
+    !! trailing blanks are kept.
     !! @param[in,out] fp The handle pointer to the subprocess.
     !! @param[in] isasync .true. if the process runs asynchronously, .false. overwise.
+    !! @param[in] timeout Asynchronous processes only: the longest time to wait for data, in
+    !! milliseconds (default 0: do not wait; negative: wait until data arrives or the stream ends).
     !! @return output The captured stdout as an allocatable character string (empty if no output or handle not allocated).
     !! @ingroup group_subprocess_handler
-    function internal_read_stdout(fp, isasync) result(output)
+    function internal_read_stdout(fp, isasync, timeout) result(output)
         type(handle_pointer), intent(inout)     :: fp
         logical, intent(in)                     :: isasync
+        integer, intent(in), optional           :: timeout
         character(:), allocatable :: output
-        !private
-        integer(c_int) :: l
-        character(BUFFER_SIZE) :: buf
-        integer :: n
 
-        if (c_associated(handle_of(fp))) then
-            if (allocated(registry(fp%slot)%stdout_buffer)) then
-                !output collected by a synchronous run
-                call move_alloc(registry(fp%slot)%stdout_buffer, output)
-            else
-                l = 1
-                buf = ' '
-                allocate(character(0)::output)
-                do while (l > 0)
-                    l = subprocess_read_stdout_c(handle_of(fp), buf, int(BUFFER_SIZE, c_int))
-                    if (l > 0) then
-                        output = output // trim(buf(:l))
-                        if (isasync) exit
-                    end if
-                end do
-            end if
-            !remove the final end of line (LF or CR LF, whatever the platform)
-            n = len(output)
-            if (n > 0) then
-                if (output(n:n) == LF) then
-                    n = n - 1
-                    if (n > 0) then
-                        if (output(n:n) == CR) n = n - 1
-                    end if
-                    output = adjustl(output(:n))
-                end if
-            end if
-        else
-            output = ''
-        end if
+        output = internal_read(fp, isasync, STDOUT_STREAM, timeout)
     end function
 
     !> Reads the standard error from a subprocess.
-    !! This function captures all available error messages from the subprocess's stderr, trimming
-    !! trailing end-of-line characters based on the platform (CRLF on Windows, LF on others).
+    !! After a synchronous run, the whole error output collected while the process ran is returned,
+    !! without its final end of line (LF or CR LF, whatever the platform). For an asynchronous
+    !! process, the next chunk available is returned as written by the child, waiting at most
+    !! `timeout` milliseconds for it.
+    !! Apart from the final end of line, the output is returned unchanged: leading and
+    !! trailing blanks are kept.
     !! @param[in,out] fp The handle pointer to the subprocess.
     !! @param[in] isasync .true. if the process runs asynchronously, .false. overwise.
+    !! @param[in] timeout Asynchronous processes only: the longest time to wait for data, in
+    !! milliseconds (default 0: do not wait; negative: wait until data arrives or the stream ends).
     !! @return output The captured stderr as an allocatable character string (empty if no output or handle not allocated).
     !! @ingroup group_subprocess_handler
-    function internal_read_stderr(fp, isasync) result(output)
+    function internal_read_stderr(fp, isasync, timeout) result(output)
         type(handle_pointer), intent(inout)     :: fp
         logical, intent(in)                     :: isasync
+        integer, intent(in), optional           :: timeout
+        character(:), allocatable :: output
+
+        output = internal_read(fp, isasync, STDERR_STREAM, timeout)
+    end function
+
+    !> Reads the standard output or error of a subprocess.
+    !! @param[in,out] fp The handle pointer to the subprocess.
+    !! @param[in] isasync .true. to return the next chunk available, unchanged.
+    !! @param[in] stream STDOUT_STREAM or STDERR_STREAM.
+    !! @param[in] timeout The longest time to wait for a chunk, in milliseconds (asynchronous reads only).
+    !! @return output The output read.
+    function internal_read(fp, isasync, stream, timeout) result(output)
+        type(handle_pointer), intent(inout)     :: fp
+        logical, intent(in)                     :: isasync
+        integer(c_int), intent(in)              :: stream
+        integer, intent(in), optional           :: timeout
         character(:), allocatable :: output
         !private
-        integer(c_int) :: l
+        integer(c_int) :: l, wait_time
         character(BUFFER_SIZE) :: buf
         integer :: n
-        if (c_associated(handle_of(fp))) then
-            if (allocated(registry(fp%slot)%stderr_buffer)) then
-                !output collected by a synchronous run
-                call move_alloc(registry(fp%slot)%stderr_buffer, output)
-            else
-                l = 1
-                buf = ' '
-                allocate(character(0)::output)
-                do while (l > 0)
-                    l = subprocess_read_stderr_c(handle_of(fp), buf, int(BUFFER_SIZE, c_int))
-                    if (l > 0) then
-                        output = output // trim(buf(:l))
-                        if (isasync) exit
-                    end if
-                end do
-            end if
-            !remove the final end of line (LF or CR LF, whatever the platform)
-            n = len(output)
-            if (n > 0) then
-                if (output(n:n) == LF) then
-                    n = n - 1
-                    if (n > 0) then
-                        if (output(n:n) == CR) n = n - 1
-                    end if
-                    output = adjustl(output(:n))
-                end if
-            end if
+
+        wait_time = 0_c_int
+        if (present(timeout)) wait_time = int(timeout, c_int)
+
+        allocate(character(0) :: output)
+        if (.not. c_associated(handle_of(fp))) return
+
+        if (stream == STDOUT_STREAM .and. allocated(registry(fp%slot)%stdout_buffer)) then
+            !output collected by a synchronous run
+            call move_alloc(registry(fp%slot)%stdout_buffer, output)
+        else if (stream == STDERR_STREAM .and. allocated(registry(fp%slot)%stderr_buffer)) then
+            call move_alloc(registry(fp%slot)%stderr_buffer, output)
+        else if (isasync) then
+            !the next chunk, as soon as it is available
+            l = subprocess_read_wait_c(handle_of(fp), stream, buf, int(BUFFER_SIZE, c_int), wait_time)
+            if (l > 0) output = buf(:l)
+            return
         else
-            output = ''
+            do
+                if (stream == STDOUT_STREAM) then
+                    l = subprocess_read_stdout_c(handle_of(fp), buf, int(BUFFER_SIZE, c_int))
+                else
+                    l = subprocess_read_stderr_c(handle_of(fp), buf, int(BUFFER_SIZE, c_int))
+                end if
+                if (l <= 0) exit
+                output = output // buf(:l)
+            end do
+        end if
+
+        !remove the final end of line (LF or CR LF, whatever the platform)
+        n = len(output)
+        if (n > 0) then
+            if (output(n:n) == LF) then
+                n = n - 1
+                if (n > 0) then
+                    if (output(n:n) == CR) n = n - 1
+                end if
+                output = output(:n)
+            end if
         end if
     end function
 

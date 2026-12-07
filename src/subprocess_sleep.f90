@@ -24,12 +24,11 @@ contains
     !! @ingroup group_subprocess_sleep
     subroutine sleep(millisec)
         integer, intent(in), optional :: millisec
-        integer(c_int) :: ierr
         !private
         integer :: sleeptime
         sleeptime = 100
         if (present(millisec)) sleeptime = millisec
 
-        call sleep_c(int(millisec, c_int))
+        call sleep_c(int(sleeptime, c_int))
     end subroutine
 end module

@@ -18,6 +18,7 @@ module subprocess
             sleep, &
             waitall, &
             writeto, &
+            quote, &
             process_io
 
     public :: option_none,                     &
@@ -25,7 +26,12 @@ module subprocess
             option_inherit_environment,      &
             option_no_window,                &
             option_search_user_path,         &
+            option_no_inherit_environment,   &
             option_enum
+
+    !> Exit code returned by @ref process::exit_code while the process is running
+    !! (`STILL_ACTIVE` on Windows).
+    integer, parameter :: STILL_ACTIVE = 259
 
     !> A derived type representing a subprocess with associated properties and methods.
     !! This type encapsulates the state and behavior of a subprocess, including its process ID,
@@ -384,10 +390,16 @@ module subprocess
     !! @par
     !! <h2>Methods</h2>
     !!
-    !! <h3>read_stdout(type(process) p(:), character(:), allocatable msg)</h3>
+    !! <h3>read_stdout(type(process) p, character(:), allocatable output, (optional) integer timeout)</h3>
     !!
     !! @param[in,out] this The process object.
-    !! @param[out] output The captured stdout as a character string.
+    !! @param[out] output The captured stdout as a character string. After `run`, the whole
+    !! output without its final end of line. After `runasync`, the next chunk written by the
+    !! child, unchanged (several lines, or part of a line, depending on what the child flushed).
+    !! @param[in] timeout (optional) For a process started with `runasync`: the longest time to
+    !! wait for output, in milliseconds. The call returns as soon as some output is available,
+    !! when the child closes the stream (e.g. by exiting), or when the time is over. Default 0:
+    !! return what is available without waiting; a negative value waits without limit.
     !!
     !! <h2> Examples </h2>
     !! The following example illustrates a call to the `read_stdout` interface.
@@ -404,6 +416,15 @@ module subprocess
     !! @endcode
     !! <h2> Remarks </h2>
     !! @ingroup group_subprocess
+    !! An interactive child, which answers each line of its standard input:
+    !! @code{.f90}
+    !!  p = process('my_filter', stdin=stdin)
+    !!  call runasync(p)
+    !!  call stdin(p, 'a' // new_line('a')) ! a line-oriented child needs the end of line
+    !!  call read_stdout(p, res, timeout=1000)
+    !! @endcode
+    !! @note The child must flush its output (e.g. `flush(output_unit)` in Fortran,
+    !! `fflush(stdout)` in C): written to a pipe, output is buffered by most runtimes.
     interface read_stdout
         module procedure :: process_read_stdout
     end interface
@@ -412,10 +433,16 @@ module subprocess
     !! @par
     !! <h2>Methods</h2>
     !!
-    !! <h3>read_stderr(type(process) p(:), character(:), allocatable output)</h3>
+    !! <h3>read_stderr(type(process) p, character(:), allocatable output, (optional) integer timeout)</h3>
     !!
     !! @param[in,out] this The process object.
-    !! @param[out] output The captured stderr as a character string.
+    !! @param[out] output The captured stderr as a character string. After `run`, the whole
+    !! output without its final end of line. After `runasync`, the next chunk written by the
+    !! child, unchanged (several lines, or part of a line, depending on what the child flushed).
+    !! @param[in] timeout (optional) For a process started with `runasync`: the longest time to
+    !! wait for output, in milliseconds. The call returns as soon as some output is available,
+    !! when the child closes the stream (e.g. by exiting), or when the time is over. Default 0:
+    !! return what is available without waiting; a negative value waits without limit.
     !!
     !! <h2> Examples </h2>
     !! The following example illustrates a call to the `read_stderr` interface.
@@ -654,20 +681,10 @@ contains
         type(string), intent(in)        :: args(:)
         integer(option_enum), intent(in), optional :: option
         !private
-        character(:), allocatable :: cmd, arg
-        procedure(process_io), pointer :: fptr => null()
-        character(2), parameter :: invalids = char(10) // char(13)
-        integer :: i, j
+        character(:), allocatable :: cmd
 
         this%isasync = .false.
-        cmd = native_executable(this%path)
-        do i = 1, size(args)
-            arg = args(i)
-            do  j = 1, len(arg)
-                if (scan(arg(j:j), invalids) /= 0) arg(j:j) = ' '
-            end do
-            cmd = trim(cmd) // ' ' // trim(adjustl(arg))
-        end do
+        cmd = build_command(this%path, args)
 
         if (allocated(this%excode)) deallocate(this%excode)
         allocate(this%excode, source=0)
@@ -840,14 +857,10 @@ contains
         type(string), intent(in)        :: args(:)
         integer(option_enum), intent(in), optional :: option
         !private
-        character(:), allocatable :: cmd, arg
-        integer :: i
+        character(:), allocatable :: cmd
 
         this%isasync = .true.
-        cmd = native_executable(this%path)
-        do i = 1, size(args)
-            cmd = trim(cmd) // ' ' // trim(args(i))
-        end do
+        cmd = build_command(this%path, args)
 
         if (allocated(this%excode)) deallocate(this%excode)
         allocate(this%excode, source=0)
@@ -867,7 +880,7 @@ contains
     !!
     !! @param[in,out] this The process object.
     !!
-    !! @return The exit code of the process, or 0 if exited successfully, or 383 (0x017F) if still running.
+    !! @return The exit code of the process, or 0 if exited successfully, or 259 (0x103, `STILL_ACTIVE` on Windows) if still running.
     !!
     !! @b Remarks
     function process_exit_code(this) result(res)
@@ -881,7 +894,7 @@ contains
                 call this%wait() !retrieves the exit code of the terminated process
                 res = this%excode
             else
-                res = int(z'017F')  !the process is still running
+                res = STILL_ACTIVE  !the process is still running
             end if
         end if
     end function
@@ -975,26 +988,36 @@ contains
     !!
     !! @param[in,out] this The process object.
     !! @param[out] output The captured stdout as a character string.
+    !! @param[in] timeout (optional) For a process started with `runasync`: the longest time to
+    !! wait for output, in milliseconds. The call returns as soon as some output is available,
+    !! when the child closes the stream (e.g. by exiting), or when the time is over. Default 0:
+    !! return what is available without waiting; a negative value waits without limit.
     !!
     !! @b Remarks
-    subroutine process_read_stdout(this, output)
+    subroutine process_read_stdout(this, output, timeout)
         class(process), intent(inout)           :: this
         character(:), allocatable, intent(out)  :: output
+        integer, intent(in), optional           :: timeout
 
-        output = internal_read_stdout(this%ptr, this%isasync)
+        output = internal_read_stdout(this%ptr, this%isasync, timeout)
     end subroutine
 
     !> @brief Reads the standard error of the associated process.
     !!
     !! @param[in,out] this The process object.
     !! @param[out] output The captured stderr as a character string.
+    !! @param[in] timeout (optional) For a process started with `runasync`: the longest time to
+    !! wait for output, in milliseconds. The call returns as soon as some output is available,
+    !! when the child closes the stream (e.g. by exiting), or when the time is over. Default 0:
+    !! return what is available without waiting; a negative value waits without limit.
     !!
     !! @b Remarks
-    subroutine process_read_stderr(this, output)
+    subroutine process_read_stderr(this, output, timeout)
         class(process), intent(inout)           :: this
         character(:), allocatable, intent(out)  :: output
+        integer, intent(in), optional           :: timeout
 
-        output = internal_read_stderr(this%ptr, this%isasync)
+        output = internal_read_stderr(this%ptr, this%isasync, timeout)
     end subroutine
 
     !> @brief Writes a message to the standard input of the associated process.
@@ -1096,6 +1119,91 @@ contains
         end do
     end function
 
+    !> @brief Builds the command line of a process from its path and arguments.
+    !!
+    !! The arguments are raw pieces of the command line: they are separated by one space
+    !! and split by the child process according to the rules of its runtime, so that
+    !! `'-o hello_world'` gives two arguments. Leading and trailing blanks are removed and
+    !! empty pieces are skipped. Line feeds and carriage returns cannot be passed on a command
+    !! line and are replaced by spaces. Use @ref quote to pass an argument unchanged.
+    !!
+    !! @param[in] path The path or command to execute.
+    !! @param[in] args The pieces of the command line.
+    !! @return The command line.
+    !!
+    !! @b Remarks
+    function build_command(path, args) result(cmd)
+        character(*), intent(in)    :: path
+        type(string), intent(in)    :: args(:)
+        character(:), allocatable   :: cmd
+        !private
+        character(:), allocatable :: arg
+        integer :: i, j
+
+        cmd = native_executable(path)
+        do i = 1, size(args)
+            arg = args(i)
+            do j = 1, len(arg)
+                if (arg(j:j) == achar(10) .or. arg(j:j) == achar(13)) arg(j:j) = ' '
+            end do
+            if (len_trim(arg) == 0) cycle
+            cmd = cmd // ' ' // trim(adjustl(arg))
+        end do
+    end function
+
+    !> @brief Quotes an argument so that it reaches the child process unchanged.
+    !!
+    !! The arguments given to @ref run and @ref runasync are raw pieces of the command line,
+    !! which the child process splits at blanks. An argument containing blanks or double
+    !! quotes, or an empty argument, must therefore be quoted. The quoting follows the rules
+    !! of the Microsoft C runtime, which are also used to split the command line on
+    !! Linux and macOS: the argument is enclosed in double quotes, an embedded double quote
+    !! is preceded by a backslash, and backslashes are doubled when they precede a double quote.
+    !! The argument is taken as is, trailing blanks included.
+    !!
+    !! @note Line feeds and carriage returns cannot be passed on a command line: they are
+    !! replaced by spaces when the process is run.
+    !!
+    !! @param[in] arg The argument.
+    !! @return The quoted argument, or `arg` itself when it needs no quoting.
+    !!
+    !! <h2>Example</h2>
+    !! @code{.f90}
+    !! call run(p, quote('file with spaces.txt'), quote(''))
+    !! @endcode
+    !!
+    !! @ingroup group_subprocess
+    pure function quote(arg) result(res)
+        character(*), intent(in)    :: arg
+        character(:), allocatable   :: res
+        !private
+        character(*), parameter :: needs_quotes = ' "' // achar(9) // achar(11)
+        character, parameter :: backslash = achar(92), dquote = '"'
+        integer :: i, nbackslash
+
+        if (len(arg) > 0 .and. scan(arg, needs_quotes) == 0) then
+            res = arg
+            return
+        end if
+
+        res = dquote
+        nbackslash = 0
+        do i = 1, len(arg)
+            if (arg(i:i) == backslash) then
+                nbackslash = nbackslash + 1
+            else if (arg(i:i) == dquote) then
+                ! the backslashes before the quote and the quote itself are escaped
+                res = res // repeat(backslash, nbackslash + 1)
+                nbackslash = 0
+            else
+                nbackslash = 0
+            end if
+            res = res // arg(i:i)
+        end do
+        ! backslashes before the closing quote are doubled
+        res = res // repeat(backslash, nbackslash) // dquote
+    end function
+
     !> @brief Gets the current time in milliseconds.
     !!
     !! @param[out] ctime The current time in milliseconds.
@@ -1104,10 +1212,11 @@ contains
     subroutine get_time(ctime)
         real(r8), intent(out) :: ctime  !< time in milliseconds
         !private
-        integer(i8) :: dt(8)
+        integer(i8) :: count, rate
 
-        call date_and_time(values=dt)
-        ctime = (dt(5) * 3600_r8 + dt(6) * 60_r8 + dt(7)) * 1000_r8 + dt(8) * 1_r8
+        ! a monotonic clock: unlike the time of day, it does not wrap at midnight
+        call system_clock(count, rate)
+        ctime = real(count, r8) * 1000_r8 / real(rate, r8)
     end subroutine
 
 end module

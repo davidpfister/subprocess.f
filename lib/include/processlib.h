@@ -100,28 +100,32 @@ extern "C" {
 	SUBPROCESS_API void SUBPROCESS_CDECL c_sleep(int milliseconds);
 
 	/// @brief Create a process.
-	/// @param command_line An array of strings for the command line to execute for
-	/// this process. The last element must be NULL to signify the end of the array.
-	/// The memory backing this parameter only needs to persist until this function
-	/// returns.
+	/// @param command_line The command line to execute, as a single null-terminated
+	/// string: the program followed by its arguments. On Windows it is passed as is
+	/// to CreateProcess; elsewhere it is split into arguments with the rules of the
+	/// Microsoft C runtime (see subprocess_split_command_line). The memory backing
+	/// this parameter only needs to persist until this function returns.
 	/// @param options A bit field of subprocess_option_e's to pass.
 	/// @param out_process The newly created process.
-	/// @return On success zero is returned.
+	/// @return On success the process identifier (PID) of the child, which is
+	/// positive; on failure -1.
 	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_create(char* command_line,
 		int options,
 		struct subprocess_s* out_process);
 
 	/// @brief Create a process (extended create).
-	/// @param command_line An array of strings for the command line to execute for
-	/// this process. The last element must be NULL to signify the end of the array.
-	/// The memory backing this parameter only needs to persist until this function
-	/// returns.
+	/// @param command_line The command line to execute, as a single null-terminated
+	/// string: the program followed by its arguments. On Windows it is passed as is
+	/// to CreateProcess; elsewhere it is split into arguments with the rules of the
+	/// Microsoft C runtime (see subprocess_split_command_line). The memory backing
+	/// this parameter only needs to persist until this function returns.
 	/// @param options A bit field of subprocess_option_e's to pass.
 	/// @param environment An optional array of strings for the environment to use
 	/// for a child process (each element of the form FOO=BAR). The last element
 	/// must be NULL to signify the end of the array.
 	/// @param out_process The newly created process.
-	/// @return On success zero is returned.
+	/// @return On success the process identifier (PID) of the child, which is
+	/// positive; on failure -1 (also when `out_process` is NULL).
 	///
 	/// If `options` contains `subprocess_option_inherit_environment`, then
 	/// `environment` must be NULL.
@@ -220,15 +224,27 @@ extern "C" {
 	/// @return If the process is still alive non-zero is returned.
 	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_alive(struct subprocess_s* process);
 
-	/// @brief Wait for the stdout handle for a given time.
-	/// @param process The process to check.
-	/// @param timeout_ms the time to wait.
+	/// @brief Wait until data can be read from the standard output of the child
+	/// process, without reading it.
+	/// @param process The process to wait on.
+	/// @param timeout_ms The longest time to wait, in milliseconds: 0 does not wait,
+	/// a negative value waits without limit.
+	/// @return 1 if data is available, 0 on timeout, -1 at the end of the stream
+	/// (the child closed it and all data was read) or on error.
+	///
+	/// Works with and without `subprocess_option_enable_async`. On Windows the pipe
+	/// is checked every millisecond (within the resolution of the system timer).
 	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_wait_stdout(struct subprocess_s* process,
 		int timeout_ms);
 
-	/// @brief Wait for the stdout handle for a given time.
-	/// @param process The process to check.
-	/// @param timeout_ms the time to wait.
+	/// @brief Wait until data can be read from the standard error of the child
+	/// process, without reading it.
+	/// @param process The process to wait on.
+	/// @param timeout_ms The longest time to wait, in milliseconds: 0 does not wait,
+	/// a negative value waits without limit.
+	/// @return 1 if data is available, 0 on timeout, -1 at the end of the stream
+	/// or on error. When the standard error is combined with the standard output,
+	/// waits on the standard output.
 	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_wait_stderr(struct subprocess_s* process,
 		int timeout_ms);
 
@@ -240,6 +256,23 @@ extern "C" {
 	/// with the standard output.
 	SUBPROCESS_API int SUBPROCESS_CDECL subprocess_available(struct subprocess_s* process,
 		int which);
+
+	/// @brief Read from the child process, waiting a limited time for data.
+	/// @param process The process to read from.
+	/// @param which 1 for the standard output, 2 for the standard error.
+	/// @param buffer The buffer to read into.
+	/// @param size The maximum number of bytes to read.
+	/// @param timeout_ms The longest time to wait for the first byte, in milliseconds:
+	/// 0 does not wait, a negative value waits until data arrives or the stream ends.
+	/// @return The number of bytes read, as soon as at least one is available.
+	/// 0 on timeout, at the end of the stream (the child closed it, e.g. by exiting),
+	/// on error, or for the standard error when it is combined with the standard output.
+	///
+	/// On Windows the process must have been created with
+	/// `subprocess_option_enable_async`.
+	SUBPROCESS_API unsigned SUBPROCESS_CDECL subprocess_read_wait(
+		struct subprocess_s* process, int which, char* const buffer, unsigned size,
+		int timeout_ms);
 
 	/// @brief Allocate a zero-initialized process structure, for callers that
 	/// cannot know its platform-dependent layout (e.g. Fortran).
@@ -274,6 +307,7 @@ extern "C" {
 #include <sys/wait.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <errno.h>
 #include <poll.h>
 #endif
 
@@ -1439,101 +1473,78 @@ extern "C" {
 		return is_alive;
 	}
 
-	/// @brief Wait for data to be available on stdout of the child process.
-	/// @param process The process to wait on.
-	/// @param timeout_ms Timeout in milliseconds. Use -1 to wait forever.
-	/// @return 1 if data is available, 0 if timeout, -1 on error.
-	int subprocess_wait_stdout(struct subprocess_s* process, int timeout_ms)
-	{
-		if (!process || !process->stdout_file) {
+	// Shared by subprocess_wait_stdout and subprocess_wait_stderr.
+	static int subprocess_wait_file(FILE* file, int timeout_ms) {
+		if (!file) {
 			return -1;
-	}
+		}
 
 #if defined(_WIN32)
-		if (!process->hEventOutput) {
-			return -1;
+		{
+			void* handle = SUBPROCESS_PTR_CAST(void*, _get_osfhandle(_fileno(file)));
+			const ULONGLONG start = GetTickCount64();
+
+			// The events of the overlapped reads are only meaningful while a read is
+			// pending: check the pipe itself, without consuming data.
+			for (;;) {
+				unsigned long available = 0;
+
+				if (!PeekNamedPipe(handle, SUBPROCESS_NULL, 0, SUBPROCESS_NULL,
+					&available, SUBPROCESS_NULL)) {
+					return -1; // ERROR_BROKEN_PIPE: end of the stream
+				}
+				if (available > 0) {
+					return 1;
+				}
+				if (timeout_ms >= 0 &&
+					GetTickCount64() - start >= SUBPROCESS_CAST(ULONGLONG, timeout_ms)) {
+					return 0;
+				}
+				Sleep(1);
+			}
 		}
-
-		DWORD dwTimeout = (timeout_ms < 0) ? INFINITE : (DWORD)timeout_ms;
-		DWORD result = WaitForSingleObject(process->hEventOutput, dwTimeout);
-
-		if (result == WAIT_OBJECT_0)      return 1;   /* data available */
-		if (result == WAIT_TIMEOUT)       return 0;   /* timeout */
-		return -1;                                        /* error */
 #else
-		int fd = fileno(process->stdout_file);
-		if (fd < 0) {
-			return -1;
+		{
+			struct pollfd pfd;
+			int ret;
+			int available = 0;
+
+			pfd.fd = fileno(file);
+			pfd.events = POLLIN;
+			pfd.revents = 0;
+
+			do {
+				ret = poll(&pfd, 1, timeout_ms < 0 ? -1 : timeout_ms);
+			} while (ret < 0 && EINTR == errno);
+
+			if (ret == 0) {
+				return 0;
+			}
+			if (ret < 0 || (pfd.revents & POLLNVAL)) {
+				return -1;
+			}
+			// Readable means data or end of stream (POLLHUP, or POLLIN on some
+			// systems): tell them apart without reading.
+			if (0 != ioctl(pfd.fd, FIONREAD, &available)) {
+				return -1;
+			}
+			return available > 0 ? 1 : -1;
+		}
+#endif
 	}
 
-		struct pollfd pfd;
-		pfd.fd = fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-
-		int ret = poll(&pfd, 1, timeout_ms);
-
-		if (ret > 0 && (pfd.revents & POLLIN)) {
-			return 1;   /* data available */
-		}
-		if (ret == 0) {
-			return 0;   /* timeout */
-		}
-		return -1;      /* error */
-#endif
-}
-
-	/// @brief Wait for data to be available on stderr of the child process.
-	/// @param process The process to wait on.
-	/// @param timeout_ms Timeout in milliseconds. Use -1 to wait forever.
-	/// @return 1 if data is available, 0 if timeout, -1 on error.
-	int subprocess_wait_stderr(struct subprocess_s* process, int timeout_ms)
-	{
+	int subprocess_wait_stdout(struct subprocess_s* process, int timeout_ms) {
 		if (!process) {
 			return -1;
 		}
+		return subprocess_wait_file(process->stdout_file, timeout_ms);
+	}
 
-		/* If stdout and stderr are merged, delegate to stdout waiter */
-		if (process->stdout_file == process->stderr_file) {
-			return subprocess_wait_stdout(process, timeout_ms);
-		}
-
-		if (!process->stderr_file) {
+	int subprocess_wait_stderr(struct subprocess_s* process, int timeout_ms) {
+		if (!process) {
 			return -1;
 		}
-
-#if defined(_WIN32)
-		if (!process->hEventError) {
-			return -1;
-		}
-
-		DWORD dwTimeout = (timeout_ms < 0) ? INFINITE : (DWORD)timeout_ms;
-		DWORD result = WaitForSingleObject(process->hEventError, dwTimeout);
-
-		if (result == WAIT_OBJECT_0)      return 1;
-		if (result == WAIT_TIMEOUT)       return 0;
-		return -1;
-#else
-		int fd = fileno(process->stderr_file);
-		if (fd < 0) {
-			return -1;
-		}
-
-		struct pollfd pfd;
-		pfd.fd = fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-
-		int ret = poll(&pfd, 1, timeout_ms);
-
-		if (ret > 0 && (pfd.revents & POLLIN)) {
-			return 1;
-		}
-		if (ret == 0) {
-			return 0;
-		}
-		return -1;
-#endif
+		return subprocess_wait_file(process->stderr_file, timeout_ms);
 	}
 
 	struct subprocess_s* subprocess_alloc(void) {
@@ -1601,6 +1612,91 @@ extern "C" {
 				return 0;
 			}
 			return available;
+		}
+#endif
+	}
+
+	unsigned subprocess_read_wait(struct subprocess_s* process, int which,
+		char* const buffer, unsigned size, int timeout_ms) {
+		FILE* file;
+
+		if (!process || !buffer || 0 == size) {
+			return 0;
+		}
+
+		if (1 == which) {
+			file = process->stdout_file;
+		}
+		else if (2 == which && process->stderr_file != process->stdout_file) {
+			file = process->stderr_file;
+		}
+		else {
+			return 0;
+		}
+
+		if (!file) {
+			return 0;
+		}
+
+#if defined(_WIN32)
+		{
+			void* handle = SUBPROCESS_PTR_CAST(void*, _get_osfhandle(_fileno(file)));
+			void* event = (1 == which) ? process->hEventOutput : process->hEventError;
+			unsigned long bytes_read = 0;
+			OVERLAPPED overlapped;
+
+			if (!event) {
+				return 0; // not an asynchronous process
+			}
+
+			memset(&overlapped, 0, sizeof(overlapped));
+			overlapped.hEvent = event;
+
+			// A read on a pipe completes as soon as some data is available.
+			if (ReadFile(handle, buffer, size, &bytes_read, &overlapped)) {
+				return SUBPROCESS_CAST(unsigned, bytes_read);
+			}
+			if (ERROR_IO_PENDING != GetLastError()) {
+				return 0; // ERROR_BROKEN_PIPE: end of the stream
+			}
+
+			if (WAIT_OBJECT_0 != WaitForSingleObject(event,
+				timeout_ms < 0 ? INFINITE : SUBPROCESS_CAST(unsigned long, timeout_ms))) {
+				// Timeout: cancel the read. The cancellation is asynchronous and the
+				// read may still complete meanwhile, writing to buffer and overlapped:
+				// wait until the request is over, and keep the bytes if it completed.
+				CancelIo(handle);
+			}
+			bytes_read = 0;
+			if (!GetOverlappedResult(handle, &overlapped, &bytes_read, TRUE)) {
+				return 0;
+			}
+			return SUBPROCESS_CAST(unsigned, bytes_read);
+		}
+#else
+		{
+			struct pollfd pfd;
+			ssize_t bytes_read;
+			int ret;
+
+			pfd.fd = fileno(file);
+			pfd.events = POLLIN;
+			pfd.revents = 0;
+
+			do {
+				ret = poll(&pfd, 1, timeout_ms < 0 ? -1 : timeout_ms);
+			} while (ret < 0 && EINTR == errno);
+
+			// POLLHUP without data: read returns 0 at the end of the stream.
+			if (ret <= 0 || 0 == (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
+				return 0;
+			}
+
+			bytes_read = read(pfd.fd, buffer, size);
+			if (bytes_read < 0) {
+				return 0;
+			}
+			return SUBPROCESS_CAST(unsigned, bytes_read);
 		}
 #endif
 	}
