@@ -8,20 +8,11 @@ module test_subs
               dirpath, incpath, &
               setvar
 
-!CreateProcess does not resolve relative paths with forward slashes, hence the backslashes on Windows
 #ifndef _FPM
-#ifdef _WIN32
-    character(*), parameter :: dirpath = 'TestData\'
-#else
     character(*), parameter :: dirpath = 'TestData/'
-#endif
     character(*), parameter :: incpath = '../include'
 #else
-#ifdef _WIN32
-    character(*), parameter :: dirpath = 'tests\TestData\'
-#else
     character(*), parameter :: dirpath = 'tests/TestData/'
-#endif
     character(*), parameter :: incpath = 'include'
 #endif
     
@@ -526,5 +517,104 @@ TESTPROGRAM(main)
         call read_stdout(p, res)
         EXPECT_STREQ(res, '7')
     END_TEST
+
+    TEST('process_create_fail')
+        use subprocess
+        use test_subs
+
+        character(*), parameter :: commandline = 'process_that_does_not_exist'
+        type(process) :: p
+        character(:), allocatable :: res
+
+        p = process(dirpath//commandline)
+        call run(p)
+
+        EXPECT_TRUE(p%pid < 0)
+        EXPECT_TRUE(p%has_exited())
+        EXPECT_EQ(p%exit_code(), -1)
+        call read_stdout(p, res)
+        EXPECT_EQ(len(res), 0)
+    END_TEST
+
+    TEST('process_create_fail_async')
+        use subprocess
+        use test_subs
+
+        character(*), parameter :: commandline = 'process_that_does_not_exist'
+        type(process) :: p
+
+        p = process(dirpath//commandline)
+        call runasync(p)
+        call wait(p)
+
+        EXPECT_TRUE(p%pid < 0)
+        EXPECT_TRUE(p%has_exited())
+        EXPECT_EQ(p%exit_code(), -1)
+    END_TEST
+
+    TEST('process_forward_slashes')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        character(:), allocatable :: res
+
+        !executable path given with forward slashes and quotes
+        p = process('"tests/TestData/hello_world"')
+        call run(p)
+
+        EXPECT_EQ(p%exit_code(), 0)
+        call read_stdout(p, res)
+        EXPECT_STREQ(res, 'Hello from child!')
+    END_TEST
+
+#ifdef _WIN32
+    TEST('process_no_handle_leak')
+        use subprocess
+        use test_subs
+        use iso_c_binding, only: c_int, c_ptr
+
+        interface
+            function GetCurrentProcess() bind(c, name='GetCurrentProcess') result(h)
+                import
+                implicit none
+                type(c_ptr) :: h
+            end function
+            function GetProcessHandleCount(h, n) bind(c, name='GetProcessHandleCount') result(ok)
+                import
+                implicit none
+                type(c_ptr), value :: h
+                integer(c_int), intent(out) :: n
+                integer(c_int) :: ok
+            end function
+        end interface
+
+        type(process) :: p
+        integer(c_int) :: before, after, ok
+        integer :: i
+
+        !failed creations, synchronous and asynchronous
+        p = process(dirpath//'process_that_does_not_exist')
+        call run(p) !warm-up
+        ok = GetProcessHandleCount(GetCurrentProcess(), before)
+        do i = 1, 20
+            call run(p)
+            call runasync(p)
+            call wait(p)
+        end do
+        ok = GetProcessHandleCount(GetCurrentProcess(), after)
+        EXPECT_EQ(after, before)
+
+        !successful runs reusing the same process object
+        p = process(dirpath//'hello_world')
+        call run(p) !warm-up
+        ok = GetProcessHandleCount(GetCurrentProcess(), before)
+        do i = 1, 20
+            call run(p)
+        end do
+        ok = GetProcessHandleCount(GetCurrentProcess(), after)
+        EXPECT_EQ(after, before)
+    END_TEST
+#endif
 
 END_TESTPROGRAM

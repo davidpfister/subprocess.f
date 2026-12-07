@@ -222,11 +222,16 @@ contains
         !private
         integer :: ierr
 
-        if (.not. allocated(fp%handle)) allocate(fp%handle)
+        !release the handles of a previous run, if any
+        call internal_destroy(fp)
+        allocate(fp%handle)
         pid = subprocess_create_c(cmd // c_null_char, option_inherit_environment, fp%handle)
         if (pid < 0) then
             write(*, *) '*run* ERROR: Could not create process!'
             excode = -1
+            !the handle content is undefined after a failed creation: drop it
+            deallocate(fp%handle)
+            return
         end if
 
         ierr = subprocess_join_c(fp%handle, excode)
@@ -266,11 +271,16 @@ contains
             opt = option_inherit_environment
         end select
 
-        if (.not. allocated(fp%handle)) allocate(fp%handle)
+        !release the handles of a previous run, if any
+        call internal_destroy(fp)
+        allocate(fp%handle)
         pid = subprocess_create_c(cmd // c_null_char, opt, fp%handle)
         if (pid < 0) then
             write(*, *) '*run* ERROR: Could not create process!'
             excode = -1
+            !the handle content is undefined after a failed creation: drop it
+            deallocate(fp%handle)
+            return
         end if
 
         ierr = subprocess_join_c(fp%handle, excode)
@@ -291,12 +301,16 @@ contains
         !private
         integer :: pid
 
-        if (.not. allocated(fp%handle)) allocate(fp%handle)
+        !release the handles of a previous run, if any
+        call internal_destroy(fp)
+        allocate(fp%handle)
 
         pid = subprocess_create_c(cmd // c_null_char, ior(option_enable_async, option_inherit_environment), fp%handle)
         if (pid < 0) then
             write(*, *) '*runasync* ERROR: Could not create process!'
             excode = -1
+            !the handle content is undefined after a failed creation: drop it
+            deallocate(fp%handle)
         end if
     end function
 
@@ -334,13 +348,17 @@ contains
             opt = ior(option_enable_async, option_inherit_environment)
         end select
 
-        if (.not. allocated(fp%handle)) allocate(fp%handle)
+        !release the handles of a previous run, if any
+        call internal_destroy(fp)
+        allocate(fp%handle)
 
         pid = subprocess_create_c(cmd // c_null_char, opt, fp%handle)
 
         if (pid < 0) then
             write(*, *) '*runasync* ERROR: Could not create process!'
             excode = -1
+            !the handle content is undefined after a failed creation: drop it
+            deallocate(fp%handle)
         end if
     end function
 
@@ -468,16 +486,15 @@ contains
     !> Waits for a subprocess to complete and retrieves its exit code.
     !! This subroutine blocks until the subprocess finishes and updates the provided exit code.
     !! @param[in,out] fp The handle pointer to the subprocess.
-    !! @param[out] excode The exit code of the subprocess (0 typically indicates success).
+    !! @param[in,out] excode The exit code of the subprocess (0 typically indicates success). Unchanged if there is no process to wait for.
     !! @ingroup group_subprocess_handler
     subroutine internal_wait(fp, excode)
         type(handle_pointer), intent(inout)     :: fp
-        integer(c_int), intent(out)             :: excode
+        integer(c_int), intent(inout)           :: excode
         !private
         integer :: ierr
 
         ierr = 0
-        excode = 0
         if (allocated(fp%handle)) then
             ierr = subprocess_join_c(fp%handle, excode)
         end if

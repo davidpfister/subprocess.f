@@ -376,6 +376,7 @@ extern "C" {
 #endif
 
 	SUBPROCESS_DLLIMPORT int __cdecl _fileno(FILE*);
+	SUBPROCESS_DLLIMPORT int __cdecl _close(int);
 	SUBPROCESS_DLLIMPORT int __cdecl _open_osfhandle(subprocess_intptr_t, int);
 	SUBPROCESS_DLLIMPORT subprocess_intptr_t __cdecl _get_osfhandle(int);
 
@@ -463,6 +464,8 @@ extern "C" {
 				SUBPROCESS_PTR_CAST(LPSECURITY_ATTRIBUTES, &saAttr));
 
 		if (invalidHandleValue == *rd) {
+			*rd = SUBPROCESS_NULL;
+			*wr = SUBPROCESS_NULL;
 			return -1;
 		}
 
@@ -471,6 +474,9 @@ extern "C" {
 			openExisting, fileAttributeNormal, SUBPROCESS_NULL);
 
 		if (invalidHandleValue == *wr) {
+			CloseHandle(*rd);
+			*rd = SUBPROCESS_NULL;
+			*wr = SUBPROCESS_NULL;
 			return -1;
 		}
 
@@ -489,8 +495,8 @@ extern "C" {
 		struct subprocess_s* out_process) {
 #if defined(_WIN32)
 		int fd;
-		void* rd;
-		void * wr;
+		void* rd = SUBPROCESS_NULL;
+		void* wr = SUBPROCESS_NULL;
 		subprocess_size_t len;
 		int i;
 		int j;
@@ -523,6 +529,15 @@ extern "C" {
 
 		startInfo.cb = sizeof(startInfo);
 		startInfo.dwFlags = startFUseStdHandles;
+
+		out_process->stdin_file = SUBPROCESS_NULL;
+		out_process->stdout_file = SUBPROCESS_NULL;
+		out_process->stderr_file = SUBPROCESS_NULL;
+		out_process->hProcess = SUBPROCESS_NULL;
+		out_process->hStdInput = SUBPROCESS_NULL;
+		out_process->hEventOutput = SUBPROCESS_NULL;
+		out_process->hEventError = SUBPROCESS_NULL;
+		out_process->alive = 0;
 
 		if (subprocess_option_no_window == (options & subprocess_option_no_window)) {
 			flags |= createNoWindow;
@@ -572,54 +587,67 @@ extern "C" {
 			}
 		}
 
+		// Every resource acquired below is owned either by a local (rd, wr), by
+		// startInfo (child ends of the pipes) or by out_process (parent ends and
+		// events), so that the failure path can release all of them.
 		if (!CreatePipe(&rd, &wr, SUBPROCESS_PTR_CAST(LPSECURITY_ATTRIBUTES, &saAttr),
 			0)) {
-			return -1;
-		}
-
-		if (!SetHandleInformation(wr, handleFlagInherit, 0)) {
-			return -1;
-		}
-
-		fd = _open_osfhandle(SUBPROCESS_PTR_CAST(subprocess_intptr_t, wr), 0);
-
-		if (-1 != fd) {
-			out_process->stdin_file = _fdopen(fd, "wb");
-
-			if (SUBPROCESS_NULL == out_process->stdin_file) {
-				return -1;
-			}
+			rd = SUBPROCESS_NULL;
+			wr = SUBPROCESS_NULL;
+			goto fail;
 		}
 
 		startInfo.hStdInput = rd;
+		rd = SUBPROCESS_NULL;
+
+		if (!SetHandleInformation(wr, handleFlagInherit, 0)) {
+			goto fail;
+		}
+
+		fd = _open_osfhandle(SUBPROCESS_PTR_CAST(subprocess_intptr_t, wr), 0);
+		if (-1 == fd) {
+			goto fail;
+		}
+		wr = SUBPROCESS_NULL; // now owned by fd
+
+		out_process->stdin_file = _fdopen(fd, "wb");
+		if (SUBPROCESS_NULL == out_process->stdin_file) {
+			_close(fd);
+			goto fail;
+		}
 
 		if (options & subprocess_option_enable_async) {
 			if (subprocess_create_named_pipe_helper(&rd, &wr)) {
-				return -1;
+				goto fail;
 			}
 		}
 		else {
 			if (!CreatePipe(&rd, &wr,
 				SUBPROCESS_PTR_CAST(LPSECURITY_ATTRIBUTES, &saAttr), 0)) {
-				return -1;
-			}
-		}
-
-		if (!SetHandleInformation(rd, handleFlagInherit, 0)) {
-			return -1;
-		}
-
-		fd = _open_osfhandle(SUBPROCESS_PTR_CAST(subprocess_intptr_t, rd), 0);
-
-		if (-1 != fd) {
-			out_process->stdout_file = _fdopen(fd, "rb");
-
-			if (SUBPROCESS_NULL == out_process->stdout_file) {
-				return -1;
+				rd = SUBPROCESS_NULL;
+				wr = SUBPROCESS_NULL;
+				goto fail;
 			}
 		}
 
 		startInfo.hStdOutput = wr;
+		wr = SUBPROCESS_NULL;
+
+		if (!SetHandleInformation(rd, handleFlagInherit, 0)) {
+			goto fail;
+		}
+
+		fd = _open_osfhandle(SUBPROCESS_PTR_CAST(subprocess_intptr_t, rd), 0);
+		if (-1 == fd) {
+			goto fail;
+		}
+		rd = SUBPROCESS_NULL; // now owned by fd
+
+		out_process->stdout_file = _fdopen(fd, "rb");
+		if (SUBPROCESS_NULL == out_process->stdout_file) {
+			_close(fd);
+			goto fail;
+		}
 
 		if (subprocess_option_combined_stdout_stderr ==
 			(options & subprocess_option_combined_stdout_stderr)) {
@@ -629,31 +657,36 @@ extern "C" {
 		else {
 			if (options & subprocess_option_enable_async) {
 				if (subprocess_create_named_pipe_helper(&rd, &wr)) {
-					return -1;
+					goto fail;
 				}
 			}
 			else {
 				if (!CreatePipe(&rd, &wr,
 					SUBPROCESS_PTR_CAST(LPSECURITY_ATTRIBUTES, &saAttr), 0)) {
-					return -1;
-				}
-			}
-
-			if (!SetHandleInformation(rd, handleFlagInherit, 0)) {
-				return -1;
-			}
-
-			fd = _open_osfhandle(SUBPROCESS_PTR_CAST(subprocess_intptr_t, rd), 0);
-
-			if (-1 != fd) {
-				out_process->stderr_file = _fdopen(fd, "rb");
-
-				if (SUBPROCESS_NULL == out_process->stderr_file) {
-					return -1;
+					rd = SUBPROCESS_NULL;
+					wr = SUBPROCESS_NULL;
+					goto fail;
 				}
 			}
 
 			startInfo.hStdError = wr;
+			wr = SUBPROCESS_NULL;
+
+			if (!SetHandleInformation(rd, handleFlagInherit, 0)) {
+				goto fail;
+			}
+
+			fd = _open_osfhandle(SUBPROCESS_PTR_CAST(subprocess_intptr_t, rd), 0);
+			if (-1 == fd) {
+				goto fail;
+			}
+			rd = SUBPROCESS_NULL; // now owned by fd
+
+			out_process->stderr_file = _fdopen(fd, "rb");
+			if (SUBPROCESS_NULL == out_process->stderr_file) {
+				_close(fd);
+				goto fail;
+			}
 		}
 
 		if (options & subprocess_option_enable_async) {
@@ -663,10 +696,10 @@ extern "C" {
 			out_process->hEventError =
 				CreateEventA(SUBPROCESS_PTR_CAST(LPSECURITY_ATTRIBUTES, &saAttr), TRUE, FALSE,
 					SUBPROCESS_NULL);
-		}
-		else {
-			out_process->hEventOutput = SUBPROCESS_NULL;
-			out_process->hEventError = SUBPROCESS_NULL;
+			if (SUBPROCESS_NULL == out_process->hEventOutput ||
+				SUBPROCESS_NULL == out_process->hEventError) {
+				goto fail;
+			}
 		}
 
 		if (!CreateProcessA(
@@ -680,7 +713,7 @@ extern "C" {
 			SUBPROCESS_NULL,     // use parent's current directory
 			SUBPROCESS_PTR_CAST(LPSTARTUPINFOA, &startInfo), // STARTUPINFO pointer
 			SUBPROCESS_PTR_CAST(LPPROCESS_INFORMATION, &processInfo))) {
-			return -1;
+			goto fail;
 		}
 
 		out_process->hProcess = processInfo.hProcess;
@@ -701,10 +734,51 @@ extern "C" {
 		out_process->alive = 1;
 
 		return processInfo.dwProcessId;
+
+	fail:
+		if (rd) {
+			CloseHandle(rd);
+		}
+		if (wr) {
+			CloseHandle(wr);
+		}
+		if (startInfo.hStdInput) {
+			CloseHandle(startInfo.hStdInput);
+		}
+		if (startInfo.hStdOutput) {
+			CloseHandle(startInfo.hStdOutput);
+		}
+		if (startInfo.hStdError && startInfo.hStdError != startInfo.hStdOutput) {
+			CloseHandle(startInfo.hStdError);
+		}
+		if (out_process->stdin_file) {
+			fclose(out_process->stdin_file);
+		}
+		if (out_process->stdout_file) {
+			fclose(out_process->stdout_file);
+		}
+		if (out_process->stderr_file &&
+			out_process->stderr_file != out_process->stdout_file) {
+			fclose(out_process->stderr_file);
+		}
+		if (out_process->hEventOutput) {
+			CloseHandle(out_process->hEventOutput);
+		}
+		if (out_process->hEventError) {
+			CloseHandle(out_process->hEventError);
+		}
+		out_process->stdin_file = SUBPROCESS_NULL;
+		out_process->stdout_file = SUBPROCESS_NULL;
+		out_process->stderr_file = SUBPROCESS_NULL;
+		out_process->hEventOutput = SUBPROCESS_NULL;
+		out_process->hEventError = SUBPROCESS_NULL;
+		return -1;
 #else
-		int stdinfd[2];
-		int stdoutfd[2];
-		int stderrfd[2];
+		int stdinfd[2] = { -1, -1 };
+		int stdoutfd[2] = { -1, -1 };
+		int stderrfd[2] = { -1, -1 };
+		int actions_initialized = 0;
+		int k;
 		int fd, fd_flags;
 		pid_t child;
 		extern char** environ;
@@ -719,18 +793,28 @@ extern "C" {
 			}
 		}
 
+		out_process->stdin_file = SUBPROCESS_NULL;
+		out_process->stdout_file = SUBPROCESS_NULL;
+		out_process->stderr_file = SUBPROCESS_NULL;
+		out_process->child = 0;
+		out_process->return_status = 0;
+		out_process->alive = 0;
+
 		if (0 != pipe(stdinfd)) {
-			return -1;
+			stdinfd[0] = stdinfd[1] = -1;
+			goto fail;
 		}
 
 		if (0 != pipe(stdoutfd)) {
-			return -1;
+			stdoutfd[0] = stdoutfd[1] = -1;
+			goto fail;
 		}
 
 		if (subprocess_option_combined_stdout_stderr !=
 			(options & subprocess_option_combined_stdout_stderr)) {
 			if (0 != pipe(stderrfd)) {
-				return -1;
+				stderrfd[0] = stderrfd[1] = -1;
+				goto fail;
 			}
 		}
 
@@ -754,54 +838,48 @@ extern "C" {
 		}
 
 		if (0 != posix_spawn_file_actions_init(&actions)) {
-			return -1;
+			goto fail;
 		}
+		actions_initialized = 1;
 
 		// Close the stdin write end
 		if (0 != posix_spawn_file_actions_addclose(&actions, stdinfd[1])) {
-			posix_spawn_file_actions_destroy(&actions);
-			return -1;
+			goto fail;
 		}
 
 		// Map the read end to stdin
 		if (0 !=
 			posix_spawn_file_actions_adddup2(&actions, stdinfd[0], STDIN_FILENO)) {
-			posix_spawn_file_actions_destroy(&actions);
-			return -1;
+			goto fail;
 		}
 
 		// Close the stdout read end
 		if (0 != posix_spawn_file_actions_addclose(&actions, stdoutfd[0])) {
-			posix_spawn_file_actions_destroy(&actions);
-			return -1;
+			goto fail;
 		}
 
 		// Map the write end to stdout
 		if (0 !=
 			posix_spawn_file_actions_adddup2(&actions, stdoutfd[1], STDOUT_FILENO)) {
-			posix_spawn_file_actions_destroy(&actions);
-			return -1;
+			goto fail;
 		}
 
 		if (subprocess_option_combined_stdout_stderr ==
 			(options & subprocess_option_combined_stdout_stderr)) {
 			if (0 != posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO,
 				STDERR_FILENO)) {
-				posix_spawn_file_actions_destroy(&actions);
-				return -1;
+				goto fail;
 			}
 		}
 		else {
 			// Close the stderr read end
 			if (0 != posix_spawn_file_actions_addclose(&actions, stderrfd[0])) {
-				posix_spawn_file_actions_destroy(&actions);
-				return -1;
+				goto fail;
 			}
 			// Map the write end to stdout
 			if (0 != posix_spawn_file_actions_adddup2(&actions, stderrfd[1],
 				STDERR_FILENO)) {
-				posix_spawn_file_actions_destroy(&actions);
-				return -1;
+				goto fail;
 			}
 		}
 
@@ -815,37 +893,43 @@ extern "C" {
 			if (0 != posix_spawnp(&child, commandLine, &actions, SUBPROCESS_NULL,
 				commandLine,
 				used_environment)) {
-				posix_spawn_file_actions_destroy(&actions);
-				return -1;
+				goto fail;
 			}
 		}
 		else {
 			if (0 != posix_spawn(&child, commandLine, &actions, SUBPROCESS_NULL,
 				commandLine,
 				used_environment)) {
-				posix_spawn_file_actions_destroy(&actions);
-				return -1;
+				goto fail;
 			}
 		}
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
 
+		// The child is running from here on: hand the parent ends over.
 		// Close the stdin read end
 		close(stdinfd[0]);
+		stdinfd[0] = -1;
 		// Store the stdin write end
 		out_process->stdin_file = fdopen(stdinfd[1], "wb");
+		if (out_process->stdin_file) {
+			stdinfd[1] = -1;
+		}
 
 		// Close the stdout write end
 		close(stdoutfd[1]);
+		stdoutfd[1] = -1;
 		// Store the stdout read end
 		out_process->stdout_file = fdopen(stdoutfd[0], "rb");
-
-		// Set non blocking if we are async
-		if (options & subprocess_option_enable_async) {
-			fd = fileno(out_process->stdout_file);
-			fd_flags = fcntl(fd, F_GETFL, 0);
-			fcntl(fd, F_SETFL, fd_flags | O_NONBLOCK);
+		if (out_process->stdout_file) {
+			stdoutfd[0] = -1;
+			// Set non blocking if we are async
+			if (options & subprocess_option_enable_async) {
+				fd = fileno(out_process->stdout_file);
+				fd_flags = fcntl(fd, F_GETFL, 0);
+				fcntl(fd, F_SETFL, fd_flags | O_NONBLOCK);
+			}
 		}
 
 		if (subprocess_option_combined_stdout_stderr ==
@@ -855,14 +939,25 @@ extern "C" {
 		else {
 			// Close the stderr write end
 			close(stderrfd[1]);
+			stderrfd[1] = -1;
 			// Store the stderr read end
 			out_process->stderr_file = fdopen(stderrfd[0], "rb");
-			// Set non blocking if we are async
-			if (options & subprocess_option_enable_async) {
-				fd = fileno(out_process->stderr_file);
-				fd_flags = fcntl(fd, F_GETFL, 0);
-				fcntl(fd, F_SETFL, fd_flags | O_NONBLOCK);
+			if (out_process->stderr_file) {
+				stderrfd[0] = -1;
+				// Set non blocking if we are async
+				if (options & subprocess_option_enable_async) {
+					fd = fileno(out_process->stderr_file);
+					fd_flags = fcntl(fd, F_GETFL, 0);
+					fcntl(fd, F_SETFL, fd_flags | O_NONBLOCK);
+				}
 			}
+		}
+
+		if (stdinfd[1] != -1 || stdoutfd[0] != -1 || stderrfd[0] != -1) {
+			// fdopen failed: the child cannot be talked to, stop it and clean up
+			kill(child, 9);
+			waitpid(child, SUBPROCESS_NULL, 0);
+			goto fail;
 		}
 
 		// Store the child's pid
@@ -872,6 +967,36 @@ extern "C" {
 
 		posix_spawn_file_actions_destroy(&actions);
 		return (int)child;
+
+	fail:
+		if (actions_initialized) {
+			posix_spawn_file_actions_destroy(&actions);
+		}
+		for (k = 0; k < 2; k++) {
+			if (stdinfd[k] != -1) {
+				close(stdinfd[k]);
+			}
+			if (stdoutfd[k] != -1) {
+				close(stdoutfd[k]);
+			}
+			if (stderrfd[k] != -1) {
+				close(stderrfd[k]);
+			}
+		}
+		if (out_process->stdin_file) {
+			fclose(out_process->stdin_file);
+		}
+		if (out_process->stdout_file) {
+			fclose(out_process->stdout_file);
+		}
+		if (out_process->stderr_file &&
+			out_process->stderr_file != out_process->stdout_file) {
+			fclose(out_process->stderr_file);
+		}
+		out_process->stdin_file = SUBPROCESS_NULL;
+		out_process->stdout_file = SUBPROCESS_NULL;
+		out_process->stderr_file = SUBPROCESS_NULL;
+		return -1;
 #endif
 	}
 
@@ -977,6 +1102,7 @@ extern "C" {
 
 			if (process->hStdInput) {
 				CloseHandle(process->hStdInput);
+				process->hStdInput = SUBPROCESS_NULL;
 			}
 
 			if (process->hEventOutput) {
