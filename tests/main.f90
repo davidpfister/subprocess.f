@@ -648,6 +648,109 @@ TESTPROGRAM(main)
         EXPECT_TRUE(polls > 1)
     END_TEST
 
+    TEST('process_copy_shares_child')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        character(:), allocatable :: res
+
+        p = process(dirpath//'hello_world')
+        call runasync(p)
+        block
+            type(process) :: q
+            q = p !the copy is finalized at the end of the block
+        end block
+
+        !the original still owns the child
+        call wait(p)
+        EXPECT_TRUE(p%has_exited())
+        EXPECT_EQ(p%exit_code(), 0)
+        call read_stdout(p, res)
+        EXPECT_STREQ(res, 'Hello from child!')
+    END_TEST
+
+    TEST('process_copy_waitall')
+        use subprocess
+        use test_subs
+
+        type(process) :: p1, p2
+        type(process) :: procs(2)
+
+        p1 = process(dirpath//'process_return_zero')
+        p2 = process(dirpath//'process_fail_divzero')
+        call runasync(p1)
+        call runasync(p2)
+        procs(1) = p1
+        procs(2) = p2
+        call waitall(procs)
+
+        EXPECT_TRUE(p1%has_exited())
+        EXPECT_TRUE(p2%has_exited())
+        EXPECT_EQ(procs(1)%exit_code(), 0)
+        EXPECT_EQ(p1%exit_code(), 0)
+#if !((defined(__arm64__) && defined(__APPLE__)) || defined(__aarch64__))
+        EXPECT_NE(procs(2)%exit_code(), 0)
+        EXPECT_NE(p2%exit_code(), 0)
+#endif
+    END_TEST
+
+    TEST('process_copy_array_constructor')
+        use subprocess
+        use test_subs
+
+        type(process) :: p1
+        type(process), allocatable :: procs(:)
+        character(:), allocatable :: res
+
+        !the temporaries of the array constructor are finalized: the child must survive them
+        p1 = process(dirpath//'hello_world')
+        call runasync(p1)
+        allocate(procs(1)) !defined assignment: the left-hand side must be allocated
+        procs = [p1]
+        call wait(procs(1))
+        EXPECT_EQ(procs(1)%exit_code(), 0)
+        EXPECT_EQ(p1%exit_code(), 0)
+        call read_stdout(procs(1), res)
+        EXPECT_STREQ(res, 'Hello from child!')
+    END_TEST
+
+    TEST('process_copy_temporaries_keep_child')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+        type(process) :: procs(2)
+
+        !the child blocks on its standard input: it is alive until killed
+        p = process(dirpath//'process_return_stdin')
+        call runasync(p)
+        procs = [p, p] !the array constructor temporaries are finalized here
+        EXPECT_FALSE(p%has_exited())
+        EXPECT_FALSE(procs(1)%has_exited())
+        EXPECT_FALSE(procs(2)%has_exited())
+        !killing one copy kills the shared child (termination is asynchronous)
+        call kill(procs(2))
+        call wait(p)
+        EXPECT_TRUE(p%has_exited())
+        EXPECT_TRUE(procs(1)%has_exited())
+    END_TEST
+
+    TEST('process_self_assignment')
+        use subprocess
+        use test_subs
+
+        type(process) :: p
+
+        !must not crash; with gfortran the left-hand side is finalized first,
+        !which releases the child, and p is then an exited process
+        p = process(dirpath//'hello_world')
+        call runasync(p)
+        p = p
+        call wait(p)
+        EXPECT_TRUE(p%has_exited())
+    END_TEST
+
 #ifdef _WIN32
     TEST('process_no_handle_leak')
         use subprocess
@@ -691,6 +794,20 @@ TESTPROGRAM(main)
         ok = GetProcessHandleCount(GetCurrentProcess(), before)
         do i = 1, 20
             call run(p)
+        end do
+        ok = GetProcessHandleCount(GetCurrentProcess(), after)
+        EXPECT_EQ(after, before)
+
+        !copies of started processes, released in any order
+        ok = GetProcessHandleCount(GetCurrentProcess(), before)
+        do i = 1, 20
+            block
+                type(process) :: q, r
+                q = process(dirpath//'hello_world')
+                call runasync(q)
+                r = q
+                call wait(r)
+            end block
         end do
         ok = GetProcessHandleCount(GetCurrentProcess(), after)
         EXPECT_EQ(after, before)

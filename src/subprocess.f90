@@ -128,6 +128,8 @@ module subprocess
         procedure, pass(this), public       :: read_stderr => process_read_stderr
         procedure, pass(this), public       :: wait => process_wait
         procedure, pass(this), public       :: kill => process_kill
+        procedure, pass(lhs)                :: process_assign
+        generic, public :: assignment(=) => process_assign
         final :: finalize
     end type
 
@@ -1006,6 +1008,44 @@ contains
         character(*), intent(in)    :: msg
 
         call internal_writeto_stdin(sender%ptr, msg)
+    end subroutine
+
+    !> @brief Assigns a process object.
+    !!
+    !! The left-hand side shares the child process of the right-hand side: waiting for,
+    !! reading from or killing either of them acts on the same child, whose resources are
+    !! released when the last copy is finalized. The previous child process of the
+    !! left-hand side is released (and terminated if this was its last copy).
+    !!
+    !! @param[in,out] lhs The process object assigned to.
+    !! @param[in] rhs The process object to copy.
+    !!
+    !! @b Remarks
+    !! This is a defined assignment: an unallocated allocatable left-hand side is not
+    !! allocated automatically.
+    impure elemental subroutine process_assign(lhs, rhs)
+        class(process), intent(inout)   :: lhs
+        type(process), intent(in)       :: rhs
+
+        call internal_assign(lhs%ptr, rhs%ptr)
+        lhs%pid = rhs%pid
+        if (allocated(rhs%path)) then
+            lhs%path = rhs%path
+        else if (allocated(lhs%path)) then
+            deallocate(lhs%path)
+        end if
+        if (allocated(rhs%excode)) then
+            if (allocated(lhs%excode)) deallocate(lhs%excode)
+            allocate(lhs%excode, source=rhs%excode)
+        else if (allocated(lhs%excode)) then
+            deallocate(lhs%excode)
+        end if
+        lhs%begtime = rhs%begtime
+        lhs%extime = rhs%extime
+        lhs%is_running = rhs%is_running
+        lhs%isasync = rhs%isasync
+        lhs%stdout => rhs%stdout
+        lhs%stderr => rhs%stderr
     end subroutine
 
     !> @brief Finalizes the process object, releasing resources.

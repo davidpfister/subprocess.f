@@ -14,6 +14,7 @@ module subprocess_handler
     public  ::  internal_run,           &
             internal_runasync,      &
             internal_finalize,      &
+            internal_assign,        &
             internal_wait,          &
             internal_writeto_stdin, &
             internal_read_stdout,   &
@@ -38,18 +39,43 @@ module subprocess_handler
     integer, parameter :: BUFFER_SIZE = 4095
 
     !> A derived type wrapping a subprocess handle to manage its lifecycle.
-    !! The handle is an opaque pointer to the C `subprocess_s` structure, which is allocated
-    !! and released by the C library. Its layout is platform dependent and is never accessed
-    !! from Fortran, so that no platform macro is needed to build the Fortran sources.
+    !! The subprocess is identified by a slot of the module registry and a generation
+    !! number. The registry holds an opaque pointer to the C `subprocess_s` structure,
+    !! which is allocated and released by the C library: its layout is platform dependent
+    !! and never accessed from Fortran, so that no platform macro is needed.
+    !!
+    !! Copies made with internal_assign (i.e. by the defined assignment of the process type)
+    !! share the subprocess. The registry records the address of every handle_pointer that
+    !! holds it, and the subprocess is released when its last holder is released. Copies made
+    !! by the compiler without assignment (e.g. the temporaries of an array constructor or
+    !! function results) are not holders: finalizing them has no effect.
+    !! A copy of a released subprocess has a stale generation and behaves as an exited
+    !! process with no output.
     !! @ingroup group_subprocess_handler
     type, public :: handle_pointer
         private
+        !> Slot of the subprocess in the registry (0 if none).
+        integer :: slot = 0
+        !> Generation of the slot when the subprocess was registered.
+        integer :: generation = 0
+    end type
+
+    !> Entry of the registry of subprocesses.
+    type :: registry_entry
+        !> Opaque pointer to the C structure (null if the slot is free).
         type(c_ptr) :: handle = c_null_ptr
+        !> Incremented whenever the slot is registered or released.
+        integer :: generation = 0
+        !> Addresses of the handle_pointer objects holding the subprocess.
+        integer(c_intptr_t), allocatable :: holders(:)
         !> Standard output collected while a synchronous process was running.
         character(:), allocatable :: stdout_buffer
         !> Standard error collected while a synchronous process was running.
         character(:), allocatable :: stderr_buffer
     end type
+
+    !> Registry of the subprocesses.
+    type(registry_entry), allocatable :: registry(:)
 
     !> Option enumerator type
     !! @li **option_none**                      : default option
@@ -233,14 +259,13 @@ contains
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
-        fp%handle = subprocess_alloc_c()
-        pid = subprocess_create_c(cmd // c_null_char, DEFAULT_OPTIONS, fp%handle)
+        call internal_register(fp)
+        pid = subprocess_create_c(cmd // c_null_char, DEFAULT_OPTIONS, handle_of(fp))
         if (pid < 0) then
             write(*, *) '*run* ERROR: Could not create process!'
             excode = -1
             !the handle content is undefined after a failed creation: drop it
-            call subprocess_free_c(fp%handle)
-            fp%handle = c_null_ptr
+            call internal_unregister(fp)
             return
         end if
 
@@ -285,14 +310,13 @@ contains
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
-        fp%handle = subprocess_alloc_c()
-        pid = subprocess_create_c(cmd // c_null_char, opt, fp%handle)
+        call internal_register(fp)
+        pid = subprocess_create_c(cmd // c_null_char, opt, handle_of(fp))
         if (pid < 0) then
             write(*, *) '*run* ERROR: Could not create process!'
             excode = -1
             !the handle content is undefined after a failed creation: drop it
-            call subprocess_free_c(fp%handle)
-            fp%handle = c_null_ptr
+            call internal_unregister(fp)
             return
         end if
 
@@ -316,15 +340,14 @@ contains
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
-        fp%handle = subprocess_alloc_c()
+        call internal_register(fp)
 
-        pid = subprocess_create_c(cmd // c_null_char, ior(option_enable_async, DEFAULT_OPTIONS), fp%handle)
+        pid = subprocess_create_c(cmd // c_null_char, ior(option_enable_async, DEFAULT_OPTIONS), handle_of(fp))
         if (pid < 0) then
             write(*, *) '*runasync* ERROR: Could not create process!'
             excode = -1
             !the handle content is undefined after a failed creation: drop it
-            call subprocess_free_c(fp%handle)
-            fp%handle = c_null_ptr
+            call internal_unregister(fp)
         end if
     end function
 
@@ -366,16 +389,15 @@ contains
 
         !release the handles of a previous run, if any
         call internal_destroy(fp)
-        fp%handle = subprocess_alloc_c()
+        call internal_register(fp)
 
-        pid = subprocess_create_c(cmd // c_null_char, opt, fp%handle)
+        pid = subprocess_create_c(cmd // c_null_char, opt, handle_of(fp))
 
         if (pid < 0) then
             write(*, *) '*runasync* ERROR: Could not create process!'
             excode = -1
             !the handle content is undefined after a failed creation: drop it
-            call subprocess_free_c(fp%handle)
-            fp%handle = c_null_ptr
+            call internal_unregister(fp)
         end if
     end function
 
@@ -391,8 +413,8 @@ contains
         integer(c_int) :: ierr
         type(c_ptr) :: stdin_file
 
-        if (c_associated(fp%handle)) then
-            stdin_file = subprocess_stdin_c(fp%handle)
+        if (c_associated(handle_of(fp))) then
+            stdin_file = subprocess_stdin_c(handle_of(fp))
             if (c_associated(stdin_file)) then
                 ierr = fputs_c(trim(msg) // c_null_char, stdin_file)
                 ierr = fflush_c(stdin_file)
@@ -416,16 +438,16 @@ contains
         character(BUFFER_SIZE) :: buf
         integer :: n
 
-        if (c_associated(fp%handle)) then
-            if (allocated(fp%stdout_buffer)) then
+        if (c_associated(handle_of(fp))) then
+            if (allocated(registry(fp%slot)%stdout_buffer)) then
                 !output collected by a synchronous run
-                call move_alloc(fp%stdout_buffer, output)
+                call move_alloc(registry(fp%slot)%stdout_buffer, output)
             else
                 l = 1
                 buf = ' '
                 allocate(character(0)::output)
                 do while (l > 0)
-                    l = subprocess_read_stdout_c(fp%handle, buf, int(BUFFER_SIZE, c_int))
+                    l = subprocess_read_stdout_c(handle_of(fp), buf, int(BUFFER_SIZE, c_int))
                     if (l > 0) then
                         output = output // trim(buf(:l))
                         if (isasync) exit
@@ -463,16 +485,16 @@ contains
         integer(c_int) :: l
         character(BUFFER_SIZE) :: buf
         integer :: n
-        if (c_associated(fp%handle)) then
-            if (allocated(fp%stderr_buffer)) then
+        if (c_associated(handle_of(fp))) then
+            if (allocated(registry(fp%slot)%stderr_buffer)) then
                 !output collected by a synchronous run
-                call move_alloc(fp%stderr_buffer, output)
+                call move_alloc(registry(fp%slot)%stderr_buffer, output)
             else
                 l = 1
                 buf = ' '
                 allocate(character(0)::output)
                 do while (l > 0)
-                    l = subprocess_read_stderr_c(fp%handle, buf, int(BUFFER_SIZE, c_int))
+                    l = subprocess_read_stderr_c(handle_of(fp), buf, int(BUFFER_SIZE, c_int))
                     if (l > 0) then
                         output = output // trim(buf(:l))
                         if (isasync) exit
@@ -517,22 +539,25 @@ contains
         integer(c_int) :: ierr
         integer :: nout, nerr
         logical :: running
+        character(:), allocatable :: out, err
 
-        call subprocess_close_stdin_c(fp%handle)
+        call subprocess_close_stdin_c(handle_of(fp))
 
-        fp%stdout_buffer = ''
-        fp%stderr_buffer = ''
+        out = ''
+        err = ''
         do
             !check first: whatever the child wrote before exiting is drained below
-            running = subprocess_alive_c(fp%handle) /= 0
-            call internal_drain(fp, STDOUT_STREAM, fp%stdout_buffer, nout)
-            call internal_drain(fp, STDERR_STREAM, fp%stderr_buffer, nerr)
+            running = subprocess_alive_c(handle_of(fp)) /= 0
+            call internal_drain(fp, STDOUT_STREAM, out, nout)
+            call internal_drain(fp, STDERR_STREAM, err, nerr)
             if (.not. running) exit
             if (nout + nerr == 0) call sleep(1)
         end do
 
         excode = 0
-        ierr = subprocess_join_c(fp%handle, excode)
+        ierr = subprocess_join_c(handle_of(fp), excode)
+        call move_alloc(out, registry(fp%slot)%stdout_buffer)
+        call move_alloc(err, registry(fp%slot)%stderr_buffer)
     end subroutine
 
     !> Reads all the data currently available on a stream, without blocking.
@@ -553,12 +578,12 @@ contains
 
         nread = 0
         do
-            available = subprocess_available_c(fp%handle, stream)
+            available = subprocess_available_c(handle_of(fp), stream)
             if (available <= 0) exit
             if (stream == STDOUT_STREAM) then
-                l = subprocess_read_stdout_c(fp%handle, buf, min(available, int(BUFFER_SIZE, c_int)))
+                l = subprocess_read_stdout_c(handle_of(fp), buf, min(available, int(BUFFER_SIZE, c_int)))
             else
-                l = subprocess_read_stderr_c(fp%handle, buf, min(available, int(BUFFER_SIZE, c_int)))
+                l = subprocess_read_stderr_c(handle_of(fp), buf, min(available, int(BUFFER_SIZE, c_int)))
             end if
             if (l <= 0) exit
             buffer = buffer // buf(:l)
@@ -578,8 +603,8 @@ contains
         integer(c_int) :: status
 
         status = 0_c_int
-        if (c_associated(fp%handle)) then
-            status = subprocess_alive_c(fp%handle)
+        if (c_associated(handle_of(fp))) then
+            status = subprocess_alive_c(handle_of(fp))
         end if
         alive = (status /= 0)
     end function
@@ -596,8 +621,8 @@ contains
         integer :: ierr
 
         ierr = 0
-        if (c_associated(fp%handle)) then
-            ierr = subprocess_join_c(fp%handle, excode)
+        if (c_associated(handle_of(fp))) then
+            ierr = subprocess_join_c(handle_of(fp), excode)
         end if
     end subroutine
 
@@ -614,40 +639,189 @@ contains
         integer(c_int) :: rcode
 
         istat = 0
-        if (c_associated(fp%handle)) then
-            istat = subprocess_terminate_c(fp%handle)
+        if (c_associated(handle_of(fp))) then
+            istat = subprocess_terminate_c(handle_of(fp))
         end if
         if (present(ierr)) ierr = istat
     end subroutine
 
-    !> Finalizes a subprocess by terminating it if running and releasing resources.
-    !! This subroutine ensures the subprocess is stopped and its resources are cleaned up.
+    !> Releases a reference to a subprocess, terminating it if it is still running.
+    !! The subprocess is terminated and its resources are released only when the last
+    !! reference (i.e. the last copy of the process object) is released.
     !! @param[in,out] fp The handle pointer to the subprocess.
     !! @ingroup group_subprocess_handler
     subroutine internal_finalize(fp)
         type(handle_pointer), intent(inout) :: fp
-        !private
-        integer(c_int) :: ierr
-        if (internal_isalive(fp)) call internal_terminate(fp)
-        call internal_destroy(fp)
+
+        call internal_release(fp, .true.)
     end subroutine
 
-    !> Destroys a subprocess and deallocates its handle.
-    !! This private subroutine releases the subprocess resources and deallocates the handle.
+    !> Releases a reference to a subprocess, without terminating it.
+    !! Its resources are released when the last reference is released; a subprocess still
+    !! running then outlives its handle.
     !! @param[in,out] fp The handle pointer to the subprocess.
     !! @ingroup group_subprocess_handler
     subroutine internal_destroy(fp)
         type(handle_pointer), intent(inout) :: fp
+
+        call internal_release(fp, .false.)
+    end subroutine
+
+    !> Releases the hold of a handle pointer on its subprocess.
+    !! When the last holder is released, the subprocess is (optionally) terminated and its
+    !! resources are released. A handle pointer that does not hold its subprocess (a stale
+    !! copy, or a copy made by the compiler without assignment) is only detached.
+    !! @param[in,out] fp The handle pointer to the subprocess. It is detached on return.
+    !! @param[in] terminate Whether a running subprocess is terminated when its last holder is released.
+    !! @ingroup group_subprocess_handler
+    subroutine internal_release(fp, terminate)
+        type(handle_pointer), intent(inout), target :: fp
+        logical, intent(in)                         :: terminate
         !private
         integer(c_int) :: ierr
+        integer(c_intptr_t) :: me
 
-        ierr = 0_c_int
-        if (c_associated(fp%handle)) then
-            ierr = subprocess_destroy_c(fp%handle)
-            call subprocess_free_c(fp%handle)
-            fp%handle = c_null_ptr
+        if (c_associated(handle_of(fp))) then
+            me = address_of(fp)
+            associate(e => registry(fp%slot))
+                if (any(e%holders == me)) then
+                    e%holders = pack(e%holders, e%holders /= me)
+                    if (size(e%holders) == 0) then
+                        if (terminate) then
+                            if (internal_isalive(fp)) call internal_terminate(fp)
+                        end if
+                        ierr = subprocess_destroy_c(e%handle)
+                        call internal_unregister(fp)
+                    end if
+                end if
+            end associate
         end if
-        if (allocated(fp%stdout_buffer)) deallocate(fp%stdout_buffer)
-        if (allocated(fp%stderr_buffer)) deallocate(fp%stderr_buffer)
+        fp%slot = 0
+        fp%generation = 0
+    end subroutine
+
+    !> Registers a new C structure for a handle pointer, which becomes its only holder.
+    !! @param[in,out] fp The handle pointer (detached on entry).
+    !! @ingroup group_subprocess_handler
+    subroutine internal_register(fp)
+        type(handle_pointer), intent(inout), target :: fp
+        !private
+        integer :: i
+
+        if (.not. allocated(registry)) allocate(registry(0))
+        fp%slot = 0
+        do i = 1, size(registry)
+            if (.not. c_associated(registry(i)%handle)) then
+                fp%slot = i
+                exit
+            end if
+        end do
+        if (fp%slot == 0) then
+            registry = [registry, registry_entry()]
+            fp%slot = size(registry)
+        end if
+        associate(e => registry(fp%slot))
+            e%handle = subprocess_alloc_c()
+            e%generation = e%generation + 1
+            e%holders = [address_of(fp)]
+            if (allocated(e%stdout_buffer)) deallocate(e%stdout_buffer)
+            if (allocated(e%stderr_buffer)) deallocate(e%stderr_buffer)
+            fp%generation = e%generation
+        end associate
+    end subroutine
+
+    !> Frees the C structure of a handle pointer and its registry slot.
+    !! The process must have been destroyed (or never created).
+    !! @param[in,out] fp The handle pointer. It is detached on return.
+    !! @ingroup group_subprocess_handler
+    subroutine internal_unregister(fp)
+        type(handle_pointer), intent(inout) :: fp
+
+        if (fp%slot > 0 .and. allocated(registry)) then
+            if (fp%slot <= size(registry)) then
+                associate(e => registry(fp%slot))
+                    if (e%generation == fp%generation) then
+                        call subprocess_free_c(e%handle)
+                        e%handle = c_null_ptr
+                        e%generation = e%generation + 1
+                        if (allocated(e%holders)) deallocate(e%holders)
+                        if (allocated(e%stdout_buffer)) deallocate(e%stdout_buffer)
+                        if (allocated(e%stderr_buffer)) deallocate(e%stderr_buffer)
+                    end if
+                end associate
+            end if
+        end if
+        fp%slot = 0
+        fp%generation = 0
+    end subroutine
+
+    !> Returns the C structure of a handle pointer.
+    !! @param[in] fp The handle pointer.
+    !! @return The opaque pointer, or a null pointer if the handle pointer is detached or stale.
+    !! @ingroup group_subprocess_handler
+    function handle_of(fp) result(handle)
+        type(handle_pointer), intent(in) :: fp
+        type(c_ptr) :: handle
+
+        handle = c_null_ptr
+        if (fp%slot > 0 .and. allocated(registry)) then
+            if (fp%slot <= size(registry)) then
+                if (registry(fp%slot)%generation == fp%generation) handle = registry(fp%slot)%handle
+            end if
+        end if
+    end function
+
+    !> Returns the address of a handle pointer, which identifies it as a holder.
+    !! @param[in] fp The handle pointer.
+    !! @return The address.
+    !! @ingroup group_subprocess_handler
+    function address_of(fp) result(address)
+        type(handle_pointer), intent(in), target :: fp
+        integer(c_intptr_t) :: address
+
+        address = transfer(c_loc(fp), address)
+    end function
+
+    !> Makes a handle pointer share the subprocess of another one.
+    !! Must be called with the actual objects (not copies), so that the holder is identified.
+    !! @param[in,out] lhs The handle pointer assigned to. Its previous subprocess is released.
+    !! @param[in] rhs The handle pointer to share.
+    !! @ingroup group_subprocess_handler
+    subroutine internal_assign(lhs, rhs)
+        type(handle_pointer), intent(inout), target :: lhs
+        type(handle_pointer), intent(in)            :: rhs
+
+        !slot and generation are passed by value: rhs may be associated with lhs
+        call internal_share(lhs, rhs%slot, rhs%generation)
+    end subroutine
+
+    !> Makes a handle pointer hold the subprocess of a registry slot.
+    !! @param[in,out] fp The handle pointer. Its previous subprocess is released.
+    !! @param[in] slot The registry slot of the subprocess to share.
+    !! @param[in] generation The generation of the slot.
+    !! @ingroup group_subprocess_handler
+    subroutine internal_share(fp, slot, generation)
+        type(handle_pointer), intent(inout), target :: fp
+        integer, value                              :: slot
+        integer, value                              :: generation
+        !private
+        integer(c_intptr_t) :: me
+
+        me = address_of(fp)
+        if (fp%slot == slot .and. fp%generation == generation .and. c_associated(handle_of(fp))) then
+            !same subprocess (self-assignment, or fp already a bitwise copy of the source)
+            if (.not. any(registry(slot)%holders == me)) registry(slot)%holders = [registry(slot)%holders, me]
+            return
+        end if
+
+        call internal_release(fp, .true.)
+        fp%slot = slot
+        fp%generation = generation
+        if (c_associated(handle_of(fp))) then
+            registry(slot)%holders = [registry(slot)%holders, me]
+        else
+            fp%slot = 0
+            fp%generation = 0
+        end if
     end subroutine
 end module
