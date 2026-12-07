@@ -667,7 +667,7 @@ contains
         integer :: i, j
 
         this%isasync = .false.
-        cmd = this%path
+        cmd = native_executable(this%path)
         do i = 1, size(args)
             arg = args(i)
             do  j = 1, len(arg)
@@ -851,7 +851,7 @@ contains
         integer :: i
 
         this%isasync = .true.
-        cmd = this%path
+        cmd = native_executable(this%path)
         do i = 1, size(args)
             cmd = trim(cmd) // ' ' // trim(args(i))
         end do
@@ -935,7 +935,7 @@ contains
     subroutine process_wait(this)
         class(process), intent(inout) :: this
 
-        if (.not. allocated(this%excode)) allocate(this%excode)
+        if (.not. allocated(this%excode)) allocate(this%excode, source=0)
         call internal_wait(this%ptr, this%excode)
         this%is_running = internal_isalive(this%ptr)
     end subroutine
@@ -1032,6 +1032,39 @@ contains
         call internal_finalize(this%ptr)
         this%is_running = .false.
     end subroutine
+
+    !> @brief Converts the executable part of a command to a native path.
+    !!
+    !! On Windows, `CreateProcess` does not resolve relative paths written
+    !! with forward slashes. They are replaced by backslashes in the executable
+    !! part of the command only (up to the first space, or within the leading quotes),
+    !! so that arguments such as `/c` are left untouched.
+    !!
+    !! @param[in] path The path or command to execute.
+    !! @return The command with a native executable path.
+    !!
+    !! @b Remarks
+    pure function native_executable(path) result(res)
+        character(*), intent(in) :: path
+        character(:), allocatable :: res
+        !private
+        integer :: i, last
+
+        res = trim(adjustl(path))
+#ifdef _WIN32
+        if (len(res) == 0) return
+        if (res(1:1) == '"') then
+            last = index(res(2:), '"')
+            last = merge(len(res), last + 1, last == 0)
+        else
+            last = index(res, ' ') - 1
+            if (last < 0) last = len(res)
+        end if
+        do i = 1, last
+            if (res(i:i) == '/') res(i:i) = achar(92) !backslash
+        end do
+#endif
+    end function
 
     !> @brief Gets the current time in milliseconds.
     !!
