@@ -21,7 +21,6 @@ extern "C" {
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdlib.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -29,6 +28,24 @@ extern "C" {
 #include <sys/ioctl.h>
 #include <errno.h>
 #include <poll.h>
+#if defined(__APPLE__) && !defined(__clang__)
+	// GCC cannot parse the mach headers that <spawn.h> includes in recent macOS
+	// SDKs (macOS 26: xnu_static_assert_struct_size in <mach/message.h>). Declare
+	// the few functions used instead, as <spawn.h> does on macOS, where both
+	// types are opaque pointers.
+	typedef void* posix_spawnattr_t;
+	typedef void* posix_spawn_file_actions_t;
+	int posix_spawn(pid_t*, const char*, const posix_spawn_file_actions_t*,
+		const posix_spawnattr_t*, char* const[], char* const[]);
+	int posix_spawnp(pid_t*, const char*, const posix_spawn_file_actions_t*,
+		const posix_spawnattr_t*, char* const[], char* const[]);
+	int posix_spawn_file_actions_init(posix_spawn_file_actions_t*);
+	int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t*);
+	int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t*, int);
+	int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t*, int, int);
+#else
+#include <spawn.h>
+#endif
 #endif
 
 #if defined(_WIN32)

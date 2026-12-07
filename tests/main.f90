@@ -79,6 +79,29 @@ module test_subs
     end subroutine
 end module
     
+!> A user type with a process component. It defines its own assignment, as gfortran
+!! would otherwise apply the assignment of the component to a temporary (see process).
+module test_wrappers
+    use subprocess, only: process
+    implicit none; private
+
+    type, public :: job
+        type(process) :: p
+        integer :: id = 0
+    contains
+        procedure, pass(lhs) :: job_assign
+        generic :: assignment(=) => job_assign
+    end type
+contains
+    impure elemental subroutine job_assign(lhs, rhs)
+        class(job), intent(inout)   :: lhs
+        type(job), intent(in)       :: rhs
+
+        lhs%p = rhs%p
+        lhs%id = rhs%id
+    end subroutine
+end module
+
 #include <assertion.inc>
 TESTPROGRAM(main)
 
@@ -746,6 +769,67 @@ TESTPROGRAM(main)
         call wait(p)
         EXPECT_TRUE(p%has_exited())
     END_TEST
+
+    TEST('process_wrapper_with_assignment')
+        use subprocess
+        use test_subs
+        use test_wrappers
+
+        type(job) :: j1, j2
+
+        j1%p = process(dirpath//'hello_world')
+        j1%id = 7
+        call runasync(j1%p)
+        j2 = j1
+        EXPECT_EQ(j2%id, 7)
+
+        !the copy shares the child of the original
+        call wait(j2%p)
+        EXPECT_EQ(j2%p%exit_code(), 0)
+        EXPECT_TRUE(j1%p%has_exited())
+        EXPECT_EQ(j1%p%exit_code(), 0)
+    END_TEST
+
+#ifdef _WIN32
+    TEST('process_wrapper_no_handle_leak')
+        use subprocess
+        use test_subs
+        use test_wrappers
+        use iso_c_binding, only: c_int, c_ptr
+
+        interface
+            function GetCurrentProcess() bind(c, name='GetCurrentProcess') result(h)
+                import
+                implicit none
+                type(c_ptr) :: h
+            end function
+            function GetProcessHandleCount(h, n) bind(c, name='GetProcessHandleCount') result(ok)
+                import
+                implicit none
+                type(c_ptr), value :: h
+                integer(c_int), intent(out) :: n
+                integer(c_int) :: ok
+            end function
+        end interface
+
+        integer(c_int) :: before, after, ok
+        integer :: i
+
+        !copies of a user type with its own assignment, released in any order
+        ok = GetProcessHandleCount(GetCurrentProcess(), before)
+        do i = 1, 20
+            block
+                type(job) :: j1, j2
+                j1%p = process(dirpath//'hello_world')
+                call runasync(j1%p)
+                j2 = j1
+                call wait(j2%p)
+            end block
+        end do
+        ok = GetProcessHandleCount(GetCurrentProcess(), after)
+        EXPECT_EQ(after, before)
+    END_TEST
+#endif
 
 #ifdef _WIN32
     TEST('process_no_handle_leak')

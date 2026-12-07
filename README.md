@@ -85,11 +85,6 @@ Alternatively, the compiler can be set using fpm environment variables.
 set FPM_FC=ifort
 ```
 
-On macOS, compile the C++ part of the library with Apple Clang: GCC (e.g. Homebrew's `g++`) cannot parse the system headers of the recent SDKs (macOS 26).
-```bash
-fpm build --c-compiler clang --cxx-compiler clang++
-```
-
 Besides the build command, several commands are also available:
 ```bash
 @prettify
@@ -167,6 +162,39 @@ p = process('gfortran')
 call runasync(p, 'hello_world.f90', '-o hello_world')
 !...
 call wait(p)
+```
+
+### Copying processes
+
+Copies of a `process` share the same child process: waiting for, reading from or killing any copy acts on that child, which is released (and terminated if still running) together with its last copy.
+
+```fortran
+type(process) :: p, q
+
+p = process('gfortran')
+call runasync(p, 'hello_world.f90', '-o hello_world')
+q = p          ! q and p share the child
+call wait(q)   ! p sees it as exited too
+```
+
+**User types holding a process need their own assignment.** For an intrinsic assignment such as `j2 = j1`, gfortran calls the assignment of the `process` component on a hidden temporary instead of `j2`. The child process and its handles are then never released (a leak, not a crash). Give the type a defined assignment that assigns the component itself; do the same in every type that contains such a type.
+
+```fortran
+type :: job
+    type(process) :: p
+    integer :: id = 0
+contains
+    procedure, pass(lhs) :: job_assign
+    generic :: assignment(=) => job_assign
+end type
+...
+impure elemental subroutine job_assign(lhs, rhs)
+    class(job), intent(inout) :: lhs
+    type(job), intent(in)     :: rhs
+
+    lhs%p = rhs%p   ! the assignment of process, applied to the real component
+    lhs%id = rhs%id
+end subroutine
 ```
 
 ## Contributing

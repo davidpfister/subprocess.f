@@ -31,15 +31,6 @@ jobs:
           fpm-version: latest
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      # GCC cannot parse the mach headers of the macOS 26 SDK, which <spawn.h>
-      # includes: compile the C++ library with Apple Clang there. gfortran still
-      # links it, as the library exports C functions only.
-      - name: Use Apple Clang for C/C++ (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          echo "CC=clang" >> "$GITHUB_ENV"
-          echo "CXX=clang++" >> "$GITHUB_ENV"
-
       - name: Test
         run: >
           fpm test

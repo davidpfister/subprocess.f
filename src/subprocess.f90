@@ -1046,6 +1046,12 @@ contains
     !! @b Remarks
     !! This is a defined assignment: an unallocated allocatable left-hand side is not
     !! allocated automatically.
+    !!
+    !! @warning A user type with a `process` component must define its own assignment,
+    !! which assigns the component (`lhs%p = rhs%p`), and so must every type containing
+    !! such a type. In an intrinsic assignment of the enclosing type, gfortran applies this
+    !! assignment to a temporary, then copies the temporary: the child process and its
+    !! handles would never be released.
     impure elemental subroutine process_assign(lhs, rhs)
         class(process), intent(inout)   :: lhs
         type(process), intent(in)       :: rhs
