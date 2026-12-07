@@ -221,6 +221,15 @@ extern "C" {
 	__declspec(dllexport) int __cdecl subprocess_wait_stderr(struct subprocess_s* process,
 		int timeout_ms);
 
+	/// @brief Number of bytes that can be read from the child process without blocking.
+	/// @param process The process to query.
+	/// @param which 1 for the standard output, 2 for the standard error.
+	/// @return The number of bytes available. 0 if no data is available, at the
+	/// end of the stream, on error, or for the standard error when it is combined
+	/// with the standard output.
+	__declspec(dllexport) int __cdecl subprocess_available(struct subprocess_s* process,
+		int which);
+
 #define SUBPROCESS_CAST(type, x) static_cast<type>(x)
 #define SUBPROCESS_PTR_CAST(type, x) reinterpret_cast<type>(x)
 #define SUBPROCESS_CONST_CAST(type, x) const_cast<type>(x)
@@ -234,6 +243,7 @@ extern "C" {
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #endif
 
 #if defined(_WIN32)
@@ -1375,6 +1385,51 @@ extern "C" {
 			return 0;
 		}
 		return -1;
+#endif
+	}
+
+	int subprocess_available(struct subprocess_s* process, int which) {
+		FILE* file;
+
+		if (!process) {
+			return 0;
+		}
+
+		if (1 == which) {
+			file = process->stdout_file;
+		}
+		else if (2 == which && process->stderr_file != process->stdout_file) {
+			file = process->stderr_file;
+		}
+		else {
+			return 0;
+		}
+
+		if (!file) {
+			return 0;
+		}
+
+#if defined(_WIN32)
+		{
+			unsigned long available = 0;
+			void* handle = SUBPROCESS_PTR_CAST(void*, _get_osfhandle(_fileno(file)));
+
+			// Fails once the pipe is broken and empty, i.e. at the end of the stream.
+			if (!PeekNamedPipe(handle, SUBPROCESS_NULL, 0, SUBPROCESS_NULL, &available,
+				SUBPROCESS_NULL)) {
+				return 0;
+			}
+			return available > 0x7FFFFFFF ? 0x7FFFFFFF : SUBPROCESS_CAST(int, available);
+		}
+#else
+		{
+			int available = 0;
+
+			if (0 != ioctl(fileno(file), FIONREAD, &available)) {
+				return 0;
+			}
+			return available;
+		}
 #endif
 	}
 

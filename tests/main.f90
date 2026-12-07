@@ -568,6 +568,37 @@ TESTPROGRAM(main)
         EXPECT_STREQ(res, 'Hello from child!')
     END_TEST
 
+    TEST('process_large_output')
+        use subprocess
+        use test_subs
+
+        character(*), parameter :: commandline = 'process_stdout_large'
+        type(process) :: p
+        character(:), allocatable :: out, err
+        integer :: i, no_out, ne_out, no_err, ne_err
+
+        !the child writes much more than the pipe buffers can hold, on both streams
+        p = process(dirpath//commandline)
+        call run(p)
+
+        EXPECT_EQ(p%exit_code(), 0)
+        call read_stdout(p, out)
+        call read_stderr(p, err)
+        no_out = 0; ne_out = 0; no_err = 0; ne_err = 0
+        do i = 1, len(out)
+            if (out(i:i) == 'o') no_out = no_out + 1
+            if (out(i:i) == 'e') ne_out = ne_out + 1
+        end do
+        do i = 1, len(err)
+            if (err(i:i) == 'o') no_err = no_err + 1
+            if (err(i:i) == 'e') ne_err = ne_err + 1
+        end do
+        EXPECT_EQ(no_out, 630000)
+        EXPECT_EQ(ne_out, 0)
+        EXPECT_EQ(ne_err, 630000)
+        EXPECT_EQ(no_err, 0)
+    END_TEST
+
 #ifdef _WIN32
     TEST('process_no_handle_leak')
         use subprocess

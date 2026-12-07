@@ -74,6 +74,10 @@ module subprocess_handler
     type, public :: handle_pointer
         private
         type(subprocess_s), allocatable :: handle
+        !> Standard output collected while a synchronous process was running.
+        character(:), allocatable :: stdout_buffer
+        !> Standard error collected while a synchronous process was running.
+        character(:), allocatable :: stderr_buffer
     end type
 
     !> Option enumerator type
@@ -185,7 +189,24 @@ module subprocess_handler
             integer(c_int) :: fflush_c
             type(c_ptr), value :: handle
         end function
+
+        function fclose_c(handle) bind(C, name='fclose')
+            import
+            implicit none
+            integer(c_int) :: fclose_c
+            type(c_ptr), value :: handle
+        end function
+
+        integer(c_int) function subprocess_available_c(process, which) bind(C, name='subprocess_available')
+            import
+            implicit none
+            type(subprocess_s), intent(inout) :: process
+            integer(c_int), value :: which
+        end function
     end interface
+
+    integer(c_int), parameter :: STDOUT_STREAM = 1_c_int
+    integer(c_int), parameter :: STDERR_STREAM = 2_c_int
 
     !> Interface for synchronously running a subprocess.
     !! This generic interface provides a single procedure for executing a command synchronously,
@@ -234,7 +255,7 @@ contains
             return
         end if
 
-        ierr = subprocess_join_c(fp%handle, excode)
+        call internal_join_draining(fp, excode)
     end function
 
     !> Executes a command synchronously and waits for its completion.
@@ -283,7 +304,7 @@ contains
             return
         end if
 
-        ierr = subprocess_join_c(fp%handle, excode)
+        call internal_join_draining(fp, excode)
     end function
 
     !> Executes a command asynchronously without waiting for completion.
@@ -402,16 +423,21 @@ contains
         integer :: n
 
         if (allocated(fp%handle)) then
-            l = 1
-            buf = ' '
-            allocate(character(0)::output)
-            do while (l > 0)
-                l = subprocess_read_stdout_c(fp%handle, buf, BUFFER_SIZE)
-                if (l > 0) then
-                    output = output // trim(buf(:l))
-                    if (isasync) exit
-                end if
-            end do
+            if (allocated(fp%stdout_buffer)) then
+                !output collected by a synchronous run
+                call move_alloc(fp%stdout_buffer, output)
+            else
+                l = 1
+                buf = ' '
+                allocate(character(0)::output)
+                do while (l > 0)
+                    l = subprocess_read_stdout_c(fp%handle, buf, BUFFER_SIZE)
+                    if (l > 0) then
+                        output = output // trim(buf(:l))
+                        if (isasync) exit
+                    end if
+                end do
+            end if
             n = len(output) - len(eol)
             if (n >= 0) then
                 if (output(n + 1:) == eol) then
@@ -444,16 +470,21 @@ contains
         character(*), parameter :: eol = LF
 #endif
         if (allocated(fp%handle)) then
-            l = 1
-            buf = ' '
-            allocate(character(0)::output)
-            do while (l > 0)
-                l = subprocess_read_stderr_c(fp%handle, buf, BUFFER_SIZE)
-                if (l > 0) then
-                    output = output // trim(buf(:l))
-                    if (isasync) exit
-                end if
-            end do
+            if (allocated(fp%stderr_buffer)) then
+                !output collected by a synchronous run
+                call move_alloc(fp%stderr_buffer, output)
+            else
+                l = 1
+                buf = ' '
+                allocate(character(0)::output)
+                do while (l > 0)
+                    l = subprocess_read_stderr_c(fp%handle, buf, BUFFER_SIZE)
+                    if (l > 0) then
+                        output = output // trim(buf(:l))
+                        if (isasync) exit
+                    end if
+                end do
+            end if
             n = len(output) - len(eol)
             if (n >= 0) then
                 if (output(n + 1:) == eol) then
@@ -464,6 +495,73 @@ contains
             output = ''
         end if
     end function
+
+    !> Waits for a synchronous subprocess while collecting its output.
+    !! The standard output and error are drained into buffers while the process runs,
+    !! so that a child writing more than the pipe capacity cannot block. As with
+    !! `subprocess_join`, the standard input of the child is closed first so that a child
+    !! reading it gets the end of file.
+    !! @param[in,out] fp The handle pointer to the subprocess.
+    !! @param[out] excode The exit code of the subprocess.
+    !! @ingroup group_subprocess_handler
+    subroutine internal_join_draining(fp, excode)
+        type(handle_pointer), intent(inout)     :: fp
+        integer(c_int), intent(out)             :: excode
+        !private
+        integer(c_int) :: ierr
+        integer :: nout, nerr
+        logical :: running
+
+        if (c_associated(fp%handle%stdin_file)) then
+            ierr = fclose_c(fp%handle%stdin_file)
+            fp%handle%stdin_file = c_null_ptr
+        end if
+
+        fp%stdout_buffer = ''
+        fp%stderr_buffer = ''
+        do
+            !check first: whatever the child wrote before exiting is drained below
+            running = subprocess_alive_c(fp%handle) /= 0
+            call internal_drain(fp, STDOUT_STREAM, fp%stdout_buffer, nout)
+            call internal_drain(fp, STDERR_STREAM, fp%stderr_buffer, nerr)
+            if (.not. running) exit
+            if (nout + nerr == 0) call sleep(1)
+        end do
+
+        excode = 0
+        ierr = subprocess_join_c(fp%handle, excode)
+    end subroutine
+
+    !> Reads all the data currently available on a stream, without blocking.
+    !! @param[in,out] fp The handle pointer to the subprocess.
+    !! @param[in] stream `STDOUT_STREAM` or `STDERR_STREAM`.
+    !! @param[in,out] buffer The buffer the data is appended to.
+    !! @param[out] nread The number of bytes read.
+    !! @ingroup group_subprocess_handler
+    subroutine internal_drain(fp, stream, buffer, nread)
+        type(handle_pointer), intent(inout)         :: fp
+        integer(c_int), intent(in)                  :: stream
+        character(:), allocatable, intent(inout)    :: buffer
+        integer, intent(out)                        :: nread
+        !private
+        integer(c_int) :: available
+        integer(c_long) :: l
+        character(BUFFER_SIZE) :: buf
+
+        nread = 0
+        do
+            available = subprocess_available_c(fp%handle, stream)
+            if (available <= 0) exit
+            if (stream == STDOUT_STREAM) then
+                l = subprocess_read_stdout_c(fp%handle, buf, int(min(available, BUFFER_SIZE), c_long))
+            else
+                l = subprocess_read_stderr_c(fp%handle, buf, int(min(available, BUFFER_SIZE), c_long))
+            end if
+            if (l <= 0) exit
+            buffer = buffer // buf(:l)
+            nread = nread + int(l)
+        end do
+    end subroutine
 
     !> Checks if a subprocess is still running.
     !! This function queries the subprocess's alive status and returns a logical value.
@@ -545,5 +643,7 @@ contains
             ierr = subprocess_destroy_c(fp%handle)
             deallocate(fp%handle)
         end if
+        if (allocated(fp%stdout_buffer)) deallocate(fp%stdout_buffer)
+        if (allocated(fp%stderr_buffer)) deallocate(fp%stderr_buffer)
     end subroutine
 end module
