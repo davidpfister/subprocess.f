@@ -7,7 +7,8 @@ module test_subs
               output, stdin,    &
               dirpath, incpath, &
               setvar, chomp,    &
-              fortran_compiler
+              fortran_compiler, &
+              runtime_flags
 
 #ifndef _FPM
     character(*), parameter :: dirpath = 'TestData/'
@@ -45,6 +46,17 @@ module test_subs
             end if
         end do
         fc = 'gfortran'
+    end function
+
+    !> The options that link the runtime of the compiler statically, where needed for
+    !! the helpers to start with an empty environment. On Linux the Intel runtime
+    !! (libimf.so...) is only found through LD_LIBRARY_PATH.
+    function runtime_flags(fc) result(flags)
+        character(*), intent(in) :: fc
+        character(:), allocatable :: flags
+
+        flags = ''
+        if (index(fc, 'ifx') > 0 .or. index(fc, 'ifort') > 0) flags = ' -static-intel'
     end function
 
     !> Removes the line endings and the blanks around a raw output.
@@ -178,7 +190,8 @@ TESTPROGRAM(main)
                     call run(pg, dirpath//file//extension, '-o '//dirpath//file, '-cpp -D_WIN32 -I'//incpath//' -J'//dirpath, & 
                              '-static-libgcc -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive')
 #else
-                    call run(pg, dirpath//file//extension, '-o '//dirpath//file, '-cpp -I'//incpath//' -J'//dirpath)
+                    call run(pg, dirpath//file//extension, '-o '//dirpath//file, &
+                             '-cpp -I'//incpath//' -J'//dirpath//runtime_flags(fortran_compiler()))
 #endif
                     code = pg%exit_code()
                     EXPECT_TRUE(code == 0)
