@@ -42,7 +42,7 @@ DOXYFILE_ENCODING      = UTF-8
 # title of most generated pages and in a few other places.
 # The default value is: My Project.
 
-PROJECT_NAME           = Subprocess.f
+PROJECT_NAME           = subprocess.f
 
 # The PROJECT_NUMBER tag can be used to enter a project or revision number. This
 # could be handy for archiving the generated documentation or if some version
@@ -342,7 +342,8 @@ OPTIMIZE_OUTPUT_SLICE  = NO
 # Note see also the list of default file extension mappings.
 
 EXTENSION_MAPPING      = f=FortranFixed \
-                         f90=FortranFree
+                         f90=FortranFree \
+                         dox=md
 
 # If the MARKDOWN_SUPPORT tag is enabled then doxygen pre-processes all comments
 # according to the Markdown format, which allows for more readable
@@ -1386,10 +1387,7 @@ HTML_STYLESHEET        =
 # This tag requires that the tag GENERATE_HTML is set to YES.
 
 HTML_EXTRA_STYLESHEET  = ./config/doxygen-awesome-css/doxygen-awesome.css \
-                         ./config/doxygen-awesome-css/doxygen-awesome-sidebar-only.css \
-                         ./config/doxygen-awesome-css/doxygen-awesome-sidebar-only-darkmode-toggle.css \
-                         ./config/custom.css \
-                         ./config/table.css
+                         ./config/custom.css
 
 # The HTML_EXTRA_FILES tag can be used to specify one or more extra images or
 # other source files which should be copied to the HTML output directory. Note
@@ -1401,10 +1399,8 @@ HTML_EXTRA_STYLESHEET  = ./config/doxygen-awesome-css/doxygen-awesome.css \
 
 HTML_EXTRA_FILES       = ./config/doxygen-awesome-css/doxygen-awesome-darkmode-toggle.js \
                          ./config/doxygen-awesome-css/doxygen-awesome-fragment-copy-button.js \
-                         ./config/doxygen-awesome-css/doxygen-awesome-paragraph-link.js \
-                         ./config/doxygen-awesome-css/doxygen-awesome-interactive-toc.js \
-                         ./config/doxygen-awesome-css/doxygen-awesome-tabs.js \
-                         ./config/nav-buttons.js \
+                         ./config/doxygen-awesome-css/doxygen-awesome-paragraph-link.js \				   															   
+                         ./config/doxygen-awesome-css/doxygen-awesome-tabs.js \			   												  
                          ./config/custom.js
 
 # The HTML_COLORSTYLE tag can be used to specify if the generated HTML output
@@ -1692,7 +1688,7 @@ ECLIPSE_DOC_ID         = org.doxygen.Project
 # The default value is: NO.
 # This tag requires that the tag GENERATE_HTML is set to YES.
 
-DISABLE_INDEX          = NO
+DISABLE_INDEX          = YES
 
 # The GENERATE_TREEVIEW tag is used to specify whether a tree-like index
 # structure should be generated to display hierarchical information. If the tag
@@ -1794,7 +1790,7 @@ USE_MATHJAX            = YES
 # The default value is: MathJax_2.
 # This tag requires that the tag USE_MATHJAX is set to YES.
 
-MATHJAX_VERSION        = MathJax_3
+MATHJAX_VERSION        = MathJax_2
 
 # When MathJax is enabled you can set the default output format to be used for
 # the MathJax output. For more details about the output format see MathJax
@@ -2752,15 +2748,6 @@ DOT_GRAPH_MAX_NODES    = 100
 # This tag requires that the tag HAVE_DOT is set to YES.
 
 MAX_DOT_GRAPH_DEPTH    = 10
-
-# Set the DOT_MULTI_TARGETS tag to YES to allow dot to generate multiple output
-# files in one run (i.e. multiple -o and -T options on the command line). This
-# makes dot run faster, but since only newer versions of dot (>1.8.10) support
-# this, this feature is disabled by default.
-# The default value is: NO.
-# This tag requires that the tag HAVE_DOT is set to YES.
-
-DOT_MULTI_TARGETS      = NO
 
 # If the GENERATE_LEGEND tag is set to YES doxygen will generate a legend page
 # explaining the meaning of the various boxes and arrows in the dot generated
