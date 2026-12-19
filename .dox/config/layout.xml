@@ -3,7 +3,7 @@
   <!-- Navigation index tabs for HTML output -->
   <navindex>
     <tab type="mainpage" visible="yes" title="subprocess.f"/>
-    <tab type="pages" visible="yes" title="Articles" intro=""/>
+    <tab type="pages" visible="yes" title="Documentation" intro=""/>
     <tab type="topics" visible="yes" title="API" intro=""/>
     <tab type="filelist" visible="yes" title="Files" intro=""/>
   </navindex>
@@ -111,12 +111,12 @@
     </memberdecl>
     <detaileddescription title=""/>
     <memberdef>
-      <inlineclasses title="no"/>
-      <defines title="no"/>
-      <typedefs title="no"/>
-      <enums title="no"/>
-      <functions title="no"/>
-      <variables title="no"/>
+      <inlineclasses title="" visible="no" />
+      <defines title="" visible="no" />
+      <typedefs title="" visible="no" />
+      <enums title="" visible="no" />
+      <functions title="" visible="no" />
+      <variables title="" visible="no" />
     </memberdef>
     <authorsection/>
   </file>
