@@ -19,7 +19,6 @@
     </div>
     <div class="action">
         <a class="button medium alt" href="https://github.com/davidpfister/subprocess.f" target="_blank" rel="noreferrer">View on GitHub</a>
-		  
     </div>
 </div>
 
@@ -53,9 +52,9 @@ The following compilers are tested on the default branch of _subprocess.f_:
 
 | Name |	Version	| Platform	| Architecture |
 |:--:|:--:|:--:|:--:|
-| GCC Fortran (MinGW) | 14 | Windows 10 | x86_64 |
-| Intel oneAPI classic	| 2021.5	| Windows 10 |	x86_64 |
-| Intel oneAPI classic	| 2021.13	| Windows 10 |	x86_64 |
+| GCC Fortran (MinGW) | 14 | Windows 11 | x86_64 |
+| Intel oneAPI classic	| 2021.5	| Windows 11 |	x86_64 |
+| Intel oneAPI classic	| 2021.13	| Windows 11 |	x86_64 |
 
 </center>
 
@@ -150,6 +149,7 @@ type(process) :: p
 
 p = process('gfortran')
 call p%run('hello_world.f90 -o hello_world')
+...
 ```
 
 The library is written in both functional and oop style meaning that most subroutine can be invoked both as as classical subroutine or attached procedures. For instance, the previous example would write as follows:
@@ -159,6 +159,7 @@ type(process) :: p
 
 p = process('gfortran')
 call run(p, 'hello_world.f90', '-o hello_world')
+...
 ```
 
 The process can also run asynchronously by invoking the `runasync` procedure.
@@ -170,6 +171,7 @@ p = process('gfortran')
 call runasync(p, 'hello_world.f90', '-o hello_world')
 !...
 call wait(p)
+...
 ```
 
 ### Copying processes
@@ -183,6 +185,7 @@ p = process('gfortran')
 call runasync(p, 'hello_world.f90', '-o hello_world')
 q = p          ! q and p share the child
 call wait(q)   ! p sees it as exited too
+...
 ```
 
 **User types holding a process need their own assignment.** For an intrinsic assignment such as `j2 = j1`, gfortran calls the assignment of the `process` component on a hidden temporary instead of `j2`. The child process and its handles are then never released (a leak, not a crash). Give the type a defined assignment that assigns the component itself; do the same in every type that contains such a type.
@@ -203,6 +206,7 @@ impure elemental subroutine job_assign(lhs, rhs)
     lhs%p = rhs%p   ! the assignment of process, applied to the real component
     lhs%id = rhs%id
 end subroutine
+...
 ```
 
 ## Contributing
